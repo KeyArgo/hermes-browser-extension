@@ -1,33 +1,106 @@
 import {
+  AUDIO_TRANSCRIBE_ENDPOINT,
   DEFAULT_SETTINGS,
   HERMES_BROWSER_SYSTEM_PROMPT,
   MODEL_EFFORTS,
+  appendOpenAiChunkText,
+  autoSessionTitleFromText,
+  buildAudioTranscriptionBody,
   buildHermesModelOptions,
   buildHermesPrompt,
   clampText,
+  composerControlState,
+  connectionStateForGateway,
+  contextChipSummary,
   encodeSessionId,
   estimateContextWindow,
   estimateTokens,
   extractAssistantText,
   formatContextMeter,
+  formatUpdateStatus,
+  gatewayConnectionTroubleshooting,
+  gatewayConnectionSummary,
   groupModelsForMenu,
   groupSessionsForMenu,
+  isDefaultBrowserSessionTitle,
+  isMicrophonePermissionError,
+  isModelRuntimeSelectable,
   isRestrictedUrl,
+  isUsableRemoteGatewayUrl,
+  microphonePermissionHelp,
+  modelDisplayName,
+  modelRefreshControlState,
+  modelRuntimeStatus,
+  normalizeGitCommit,
   normalizeHermesModels,
   normalizeHermesProfiles,
   normalizeHermesSessions,
   normalizeHermesSkills,
+  normalizeExtensionVersion,
+  normalizeGatewayMode,
   normalizeGatewayUrl,
   normalizeReasoningEffort,
+  pairingFailureMessage,
+  queuedMessageControlState,
   reasoningEffortShortLabel,
   renderMarkdown,
   safeTab,
+  shouldStopSessionPaging,
+  shouldFallbackToWebSpeechForTranscription,
   shouldSubmitComposerKey,
+  shouldAutoOpenSessionGroup,
   skillSuggestionsForInput,
 } from './lib/common.mjs';
 import { extractYouTubeVideoId } from './lib/transcript.mjs';
+import { buildDashboardWsUrl, createGatewayClient, WS_EVENTS, WS_METHODS } from './lib/gateway-ws.mjs';
+import { mintWsTicket, ticketFailureHelp } from './lib/dashboard-bridge.mjs';
+import {
+  DEFAULT_GATEWAY_CAPABILITIES,
+  buildContextReceipt,
+  capabilityStatusRows,
+  connectionSecuritySummary,
+  normalizeGatewayCapabilities,
+} from './lib/capabilities.mjs';
+import {
+  DEFAULT_AGENT_PORTS,
+  activeAgents,
+  discoverLocalAgents,
+  normalizeAgentDiscoveryHost,
+  normalizeAgentDiscoveryScheme,
+  parseAgentPortsInput,
+} from './lib/agent-discovery.mjs';
+import {
+  dashboardModelDiscoveryBaseUrl,
+  discoverModelsFromDashboard,
+  discoverModelsFromRegistry,
+  discoverModelsFromSessions,
+  mergeModelsWithRegistry,
+  shouldTrySessionModelFallback,
+} from './lib/model-discovery.mjs';
+import {
+  BUILTIN_COMMANDS,
+  parseCommandInput,
+  resolveCommandPrompt,
+} from './lib/commands.mjs';
+import {
+  CONTEXT_SCOPE_MODES,
+  DEFAULT_CONTEXT_SCOPE,
+  compactPinnedTitle,
+  contextScopeFromTab,
+  filterPromptTabs,
+  messageStorageKeyForScope,
+  normalizeContextScope,
+  resolveContextTargetTab,
+  sessionBindingKeyForScope,
+  shouldRefreshForTabEvent,
+} from './lib/context-scope.mjs';
+import {
+  normalizePanelResidencyMode,
+  parseSidePanelParams,
+} from './lib/panel-residency.mjs';
 
 const $ = (selector) => document.querySelector(selector);
+const sidePanelParams = parseSidePanelParams(globalThis.location?.search || '');
 
 const els = {
   appScroll: $('#appScroll'),
@@ -50,18 +123,28 @@ const els = {
   contextChip: $('#contextChip'),
   contextChipLabel: $('#contextChipLabel'),
   contextPreview: $('#contextPreview'),
+  contextScopeButton: $('#contextScopeButton'),
+  contextScopeLabel: $('#contextScopeLabel'),
+  contextScopeMenu: $('#contextScopeMenu'),
   composerDropZone: $('#composerDropZone'),
   dropOverlay: $('#dropOverlay'),
   skillMenu: $('#skillMenu'),
   queueNotice: $('#queueNotice'),
   sendButton: $('#sendButton'),
+  inlineSendButton: $('#inlineSendButton'),
+  queueButton: $('#queueButton'),
+  steerButton: $('#steerButton'),
   stopButton: $('#stopButton'),
+  voiceButton: $('#voiceButton'),
   refreshButton: $('#refreshButton'),
   settingsButton: $('#settingsButton'),
   closeSettingsButton: $('#closeSettingsButton'),
   settingsDialog: $('#settingsDialog'),
   settingsForm: $('#settingsForm'),
   testConnectionButton: $('#testConnectionButton'),
+  versionLabel: $('#versionLabel'),
+  checkUpdatesButton: $('#checkUpdatesButton'),
+  updateStatus: $('#updateStatus'),
   activeTitle: $('#activeTitle'),
   activeUrl: $('#activeUrl'),
   statusDot: $('#statusDot'),
@@ -74,6 +157,7 @@ const els = {
   modelMenuList: $('#modelMenuList'),
   modelOptionsList: $('#modelOptionsList'),
   refreshModelsButton: $('#refreshModelsButton'),
+  modelRefreshStatus: $('#modelRefreshStatus'),
   editModelsButton: $('#editModelsButton'),
   contextBarButton: $('#contextBarButton'),
   attachMenuButton: $('#attachMenuButton'),
@@ -88,7 +172,10 @@ const els = {
   contextMeterFill: $('#contextMeterFill'),
   contextPopover: $('#contextPopover'),
   contextBreakdown: $('#contextBreakdown'),
+  gatewayModeInput: $('#gatewayModeInput'),
+  remoteTransportRow: $('#remoteTransportRow'),
   gatewayUrlInput: $('#gatewayUrlInput'),
+  gatewayHelp: $('#gatewayHelp'),
   apiKeyInput: $('#apiKeyInput'),
   sessionIdInput: $('#sessionIdInput'),
   sessionTitleInput: $('#sessionTitleInput'),
@@ -96,17 +183,34 @@ const els = {
   includeTabsInput: $('#includeTabsInput'),
   includePageTextInput: $('#includePageTextInput'),
   includeSelectedTextInput: $('#includeSelectedTextInput'),
+  panelResidencyInputs: Array.from(document.querySelectorAll('input[name="panelResidencyMode"]')),
+  autoNameSessionsInput: $('#autoNameSessionsInput'),
   transcriptProviderInput: $('#transcriptProviderInput'),
   profileSelect: $('#profileSelect'),
   refreshProfilesButton: $('#refreshProfilesButton'),
   profileStatus: $('#profileStatus'),
+  compatibilityList: $('#compatibilityList'),
+  compatibilityStatus: $('#compatibilityStatus'),
+  connectionSecuritySummary: $('#connectionSecuritySummary'),
+  clearTokenButton: $('#clearTokenButton'),
+  agentList: $('#agentList'),
+  refreshAgentsButton: $('#refreshAgentsButton'),
+  addCustomAgentButton: $('#addCustomAgentButton'),
+  agentHostInput: $('#agentHostInput'),
+  agentSchemeInput: $('#agentSchemeInput'),
+  agentPortsInput: $('#agentPortsInput'),
+  agentPickerStatus: $('#agentPickerStatus'),
   themeGrid: $('#themeGrid'),
   colorModeButtons: Array.from(document.querySelectorAll('[data-color-mode]')),
+  quickMoreMenu: $('#quickMoreMenu'),
+  commandMenuButton: $('#commandMenuButton'),
   template: $('#messageTemplate'),
 };
 
 let settings = { ...DEFAULT_SETTINGS };
-let currentContext = { activeTab: null, tabs: [], pageContext: null };
+let contextScope = normalizeContextScope(DEFAULT_CONTEXT_SCOPE);
+let currentContext = { activeTab: null, tabs: [], pageContext: null, contextScope };
+let selectedTabs = []; // null = all tabs; array of SafeTab = user-filtered set
 let messages = [];
 let availableModels = [];
 let availableSessions = [];
@@ -115,12 +219,85 @@ let availableProfiles = [];
 let attachments = [];
 let selectedModelProvider = '';
 const openSessionGroups = new Set();
+const closedSessionGroups = new Set();
 let sending = false;
 let queuedTurn = null;
 let activeAbortController = null;
 let activeRunId = '';
 let dragDepth = 0;
+let speechRecognition = null;
+let voiceRecorder = null;
+let voiceRecorderStream = null;
+let voiceRecorderChunks = [];
+let dictating = false;
+let dictationBaseText = '';
+let dictationFinalText = '';
 let sessionRoutesAvailable = null;
+// The remote-dashboard gateway mode talks to the OAuth-gated dashboard over its
+// /api/ws JSON-RPC socket (the api_server REST/SSE surface is unavailable
+// cross-origin). This holds the live socket + the dashboard-assigned session id.
+let remoteWsConnection = null;
+let connectionProbeStatus = 'connecting';
+let connectionProbeDetail = '';
+let connectionProbeTimer = null;
+let connectionProbeInFlight = false;
+let gatewayCapabilities = { ...DEFAULT_GATEWAY_CAPABILITIES };
+let modelsRefreshing = false;
+let contextRefreshingFromButton = false;
+const REFRESH_BUTTON_MIN_BUSY_MS = 520;
+const CONNECTION_PROBE_INTERVAL_MS = 30_000;
+
+// remote-dashboard mode authenticates over the dashboard WebSocket with a
+// first-party ticket; the other modes (local-api, remote-api) use the REST
+// api_server with a Bearer key.
+function isRemoteWsMode() {
+  return normalizeGatewayMode(settings.gatewayMode) === 'remote-dashboard';
+}
+
+function isRemoteMode() {
+  return normalizeGatewayMode(settings.gatewayMode) !== 'local-api';
+}
+
+function currentConnectionState() {
+  return connectionStateForGateway({
+    gatewayMode: settings.gatewayMode,
+    gatewayUrl: settings.gatewayUrl,
+    apiKey: settings.apiKey,
+    probeStatus: connectionProbeStatus,
+    remoteWsReadyState: remoteWsConnection?.client?.readyState ?? -1,
+  });
+}
+
+function isConnected() {
+  return currentConnectionState().connected;
+}
+
+function connectionStateTitle(state, summary) {
+  if (state.state === 'connected') return `Connected to ${summary.normalizedUrl}`;
+  if (state.state === 'connecting') return `Checking ${summary.normalizedUrl}`;
+  if (state.state === 'unreachable') return gatewayConnectionTroubleshooting({
+    gatewayMode: settings.gatewayMode,
+    gatewayUrl: settings.gatewayUrl,
+    state: state.state,
+    probeDetail: connectionProbeDetail,
+  });
+  return 'Not connected to Hermes';
+}
+
+function currentConnectionTroubleshooting(state = currentConnectionState()) {
+  return gatewayConnectionTroubleshooting({
+    gatewayMode: settings.gatewayMode,
+    gatewayUrl: settings.gatewayUrl,
+    state: state.state,
+    probeDetail: connectionProbeDetail,
+  });
+}
+
+function markConnectionProbe(status, detail = '') {
+  connectionProbeStatus = status;
+  connectionProbeDetail = detail;
+  updateConnectionPrompt();
+}
 
 function setStatus(kind, title, detail) {
   els.statusDot.className = `status-dot ${kind || ''}`.trim();
@@ -133,6 +310,10 @@ function setStatus(kind, title, detail) {
 }
 
 function openSettingsDialog() {
+  renderVersionInfo();
+  syncSettingsForm();
+  renderCompatibilityPanel();
+  renderConnectionSecurity();
   els.settingsDialog.hidden = false;
   els.settingsDialog.setAttribute('aria-hidden', 'false');
   els.apiKeyInput.focus();
@@ -144,30 +325,692 @@ function closeSettingsDialog() {
   els.settingsButton.focus();
 }
 
-function updateConnectionPrompt() {
-  const connected = Boolean(settings.apiKey);
-  els.connectPanel.hidden = connected;
-  els.connectionPill.textContent = connected ? 'CONNECTED' : 'CONNECT';
-  els.connectionPill.className = `connection-pill ${connected ? 'ok' : 'warn'}`;
-  if (!connected) {
-    els.sendButton.textContent = 'Connect first';
-    setStatus('warn', 'Connect Hermes Desktop', 'Click Connect to Hermes, approve locally, then start chatting.');
+function renderVersionInfo(statusText = '') {
+  if (els.versionLabel) els.versionLabel.textContent = `v${CURRENT_EXTENSION_VERSION}`;
+  if (els.updateStatus) {
+    els.updateStatus.textContent = statusText || 'Updates are checked against the public GitHub repo.';
+  }
+}
+
+function currentExtensionOrigin() {
+  try {
+    const url = globalThis.chrome?.runtime?.getURL?.('') || '';
+    return url.replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+function currentGatewaySummary(overrides = {}) {
+  return gatewayConnectionSummary({
+    gatewayMode: overrides.gatewayMode ?? settings.gatewayMode,
+    gatewayUrl: overrides.gatewayUrl ?? settings.gatewayUrl,
+    extensionOrigin: currentExtensionOrigin(),
+  });
+}
+
+function renderGatewayHelp() {
+  const summary = currentGatewaySummary({
+    gatewayMode: els.gatewayModeInput?.value || settings.gatewayMode,
+    gatewayUrl: els.gatewayUrlInput?.value || settings.gatewayUrl,
+  });
+  if (els.gatewayHelp) els.gatewayHelp.textContent = summary.setupHint;
+  if (els.gatewayUrlInput) els.gatewayUrlInput.placeholder = summary.mode.defaultUrl || DEFAULT_SETTINGS.gatewayUrl;
+}
+
+function renderCompatibilityPanel() {
+  if (!els.compatibilityList) return;
+  const rows = capabilityStatusRows(gatewayCapabilities, { browserSpeechAvailable: Boolean(speechRecognitionConstructor()) });
+  els.compatibilityList.innerHTML = '';
+  for (const row of rows) {
+    const item = document.createElement('li');
+    item.className = `compatibility-row ${row.status || 'warn'}`;
+    const label = document.createElement('span');
+    label.textContent = row.label;
+    const state = document.createElement('strong');
+    state.textContent = row.status === 'ok' ? 'available' : 'fallback';
+    const detail = document.createElement('small');
+    detail.textContent = row.detail;
+    item.append(label, state, detail);
+    els.compatibilityList.appendChild(item);
+  }
+  if (els.compatibilityStatus) {
+    const fallbackCount = rows.filter((row) => row.status !== 'ok').length;
+    els.compatibilityStatus.textContent = fallbackCount
+      ? `${fallbackCount} feature${fallbackCount === 1 ? '' : 's'} using fallback/manual mode.`
+      : 'Connected runtime advertises the full extension compatibility surface.';
+  }
+}
+
+function renderConnectionSecurity() {
+  if (!els.connectionSecuritySummary) return;
+  const summary = connectionSecuritySummary(settings);
+  els.connectionSecuritySummary.innerHTML = '';
+  const rows = [
+    ['Connected as', summary.modeLabel],
+    ['Gateway URL', summary.url],
+    ['Token source', summary.tokenLabel],
+    ['Stored token', summary.maskedToken],
+    ['Last tested', summary.lastTestedLabel],
+  ];
+  for (const [labelText, valueText] of rows) {
+    const row = document.createElement('div');
+    const label = document.createElement('span');
+    label.textContent = labelText;
+    const value = document.createElement('strong');
+    value.textContent = valueText;
+    row.append(label, value);
+    els.connectionSecuritySummary.appendChild(row);
+  }
+  if (els.clearTokenButton) els.clearTokenButton.disabled = !summary.hasToken;
+}
+
+function ensureSidepanelInstanceId() {
+  try {
+    let id = globalThis.sessionStorage?.getItem('hermesBrowserInstanceId');
+    if (!id) {
+      id = crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+      globalThis.sessionStorage?.setItem('hermesBrowserInstanceId', id);
+    }
+    return id;
+  } catch {
+    return 'default';
+  }
+}
+
+function contextScopeSessionKey() {
+  return `hermesBrowserContextScope:${ensureSidepanelInstanceId()}`;
+}
+
+function loadContextScopeForInstance() {
+  try {
+    const stored = globalThis.sessionStorage?.getItem(contextScopeSessionKey());
+    if (stored) {
+      contextScope = normalizeContextScope(JSON.parse(stored));
+      return contextScope;
+    }
+  } catch {
+    // Fall through to URL-derived/default scope.
+  }
+  if (sidePanelParams.panelMode === 'tab-attached' && sidePanelParams.tabId) {
+    contextScope = normalizeContextScope({
+      mode: CONTEXT_SCOPE_MODES.PINNED_TAB,
+      pinnedTabId: sidePanelParams.tabId,
+    });
   } else {
-    els.sendButton.textContent = sending ? 'Queue message' : 'Ask Hermes';
+    contextScope = normalizeContextScope(DEFAULT_CONTEXT_SCOPE);
+  }
+  saveContextScopeForInstance();
+  return contextScope;
+}
+
+function saveContextScopeForInstance() {
+  try {
+    globalThis.sessionStorage?.setItem(contextScopeSessionKey(), JSON.stringify(contextScope));
+  } catch {
+    // Per-panel scope persistence is best-effort only.
+  }
+}
+
+function activeMessagesStorageKey() {
+  return contextScope.mode === CONTEXT_SCOPE_MODES.PINNED_TAB || contextScope.mode === CONTEXT_SCOPE_MODES.CHAT_ONLY
+    ? messageStorageKeyForScope(contextScope)
+    : 'hermesBrowserMessages';
+}
+
+async function loadMessagesForActiveScope() {
+  const key = activeMessagesStorageKey();
+  const stored = await chrome.storage.local.get([key]);
+  messages = Array.isArray(stored[key]) ? stored[key] : [];
+  renderMessagesFromStorage();
+}
+
+async function saveMessagesForActiveScope() {
+  const key = activeMessagesStorageKey();
+  await chrome.storage.local.set({ [key]: messages });
+}
+
+async function loadSessionBindingForActiveScope() {
+  if (contextScope.mode !== CONTEXT_SCOPE_MODES.PINNED_TAB) return null;
+  const key = sessionBindingKeyForScope(contextScope);
+  const stored = await chrome.storage.local.get([key]);
+  return stored[key] || null;
+}
+
+async function saveSessionBindingForActiveScope(session) {
+  if (contextScope.mode !== CONTEXT_SCOPE_MODES.PINNED_TAB || !session?.id) return;
+  const key = sessionBindingKeyForScope(contextScope);
+  await chrome.storage.local.set({
+    [key]: {
+      sessionId: session.id,
+      sessionTitle: session.title || session.id,
+      pinnedTabId: contextScope.pinnedTabId,
+      pinnedTitle: contextScope.pinnedTitle || '',
+      pinnedUrl: contextScope.pinnedUrl || '',
+      updatedAt: Date.now(),
+    },
+  });
+}
+
+function syncSelectedTabsFromContextScope(tabs = currentContext.tabs || []) {
+  if (!Array.isArray(contextScope.selectedTabIds)) {
+    selectedTabs = null;
+    return;
+  }
+  const ids = new Set(contextScope.selectedTabIds.map(Number));
+  selectedTabs = tabs.filter((tab) => ids.has(Number(tab.id)));
+}
+
+function syncSelectedTabsToContextScope() {
+  contextScope = normalizeContextScope({
+    ...contextScope,
+    selectedTabIds: Array.isArray(selectedTabs)
+      ? selectedTabs.map((tab) => Number(tab.id)).filter(Number.isFinite)
+      : null,
+  });
+  saveContextScopeForInstance();
+}
+
+function contextScopeLabel() {
+  if (contextScope.mode === CONTEXT_SCOPE_MODES.CHAT_ONLY) return 'Chat only';
+  if (contextScope.mode === CONTEXT_SCOPE_MODES.PINNED_TAB) {
+    return contextScope.pinnedTitle ? `Pinned: ${contextScope.pinnedTitle}` : 'Pinned tab';
+  }
+  return 'Follow active tab';
+}
+
+function renderContextScopeControls() {
+  if (!els.contextScopeButton || !els.contextScopeLabel) return;
+  const pinned = contextScope.mode === CONTEXT_SCOPE_MODES.PINNED_TAB;
+  const chatOnly = contextScope.mode === CONTEXT_SCOPE_MODES.CHAT_ONLY;
+  els.contextScopeLabel.textContent = contextScopeLabel();
+  els.contextScopeButton.classList.toggle('active', pinned || chatOnly);
+  els.contextScopeButton.setAttribute('aria-expanded', String(!els.contextScopeMenu?.hidden));
+  els.contextScopeButton.title = chatOnly
+    ? 'Hermes is in Chat only mode and will not read browser context'
+    : pinned
+      ? `Hermes is pinned to ${contextScope.pinnedUrl || contextScope.pinnedTitle || 'this tab'}`
+      : 'Hermes follows the active browser tab';
+}
+
+function appendContextScopeMenuButton({ action, label, detail = '', selected = false, parent = els.contextScopeMenu }) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.dataset.scopeAction = action;
+  if (selected) button.classList.add('selected');
+  const text = document.createElement('span');
+  text.textContent = label;
+  const meta = document.createElement('small');
+  meta.textContent = selected ? '✓' : detail;
+  button.append(text, meta);
+  parent?.appendChild(button);
+  return button;
+}
+
+function promptTabsCount(tabs = currentContext.tabs || []) {
+  return selectedTabs === null ? tabs.length : selectedTabs.length;
+}
+
+function isPromptTabSelected(tab) {
+  if (selectedTabs === null) return true;
+  return selectedTabs.some((candidate) => Number(candidate.id) === Number(tab.id));
+}
+
+function setPromptTabsSelection(nextSelection) {
+  selectedTabs = nextSelection;
+  syncSelectedTabsToContextScope();
+}
+
+function togglePromptTabSelection(tab) {
+  const tabs = currentContext.tabs || [];
+  if (!tab) return;
+  if (selectedTabs === null) {
+    setPromptTabsSelection(tabs.filter((candidate) => Number(candidate.id) !== Number(tab.id)));
+    return;
+  }
+  const exists = selectedTabs.some((candidate) => Number(candidate.id) === Number(tab.id));
+  const next = exists
+    ? selectedTabs.filter((candidate) => Number(candidate.id) !== Number(tab.id))
+    : [...selectedTabs, tab];
+  setPromptTabsSelection(next.length === tabs.length ? null : next);
+}
+
+function currentContextScopeSearchQuery() {
+  return els.contextScopeMenu?.querySelector('.context-scope-search')?.value || '';
+}
+
+function tabMatchesContextScopeQuery(tab, query = '') {
+  const needle = String(query || '').trim().toLowerCase();
+  if (!needle) return true;
+  return [tab.title, tab.url]
+    .map((value) => String(value || '').toLowerCase())
+    .some((value) => value.includes(needle));
+}
+
+function renderContextScopeTabList(query = '') {
+  const list = els.contextScopeMenu?.querySelector('.context-scope-list');
+  if (!list) return;
+  list.innerHTML = '';
+  const tabs = currentContext.tabs || [];
+  const filteredTabs = tabs.filter((tab) => tabMatchesContextScopeQuery(tab, query));
+  for (const tab of filteredTabs) {
+    const isPinned = contextScope.mode === CONTEXT_SCOPE_MODES.PINNED_TAB && Number(tab.id) === Number(contextScope.pinnedTabId);
+    const isActive = Boolean(tab.active);
+    const isIncluded = isPromptTabSelected(tab);
+    const row = document.createElement('div');
+    row.className = 'context-scope-tab-row';
+    appendContextScopeMenuButton({
+      action: `pin-tab:${tab.id}`,
+      label: `Pin: ${compactPinnedTitle(tab.title || tab.url || 'Untitled tab', 88)}`,
+      detail: isPinned ? 'current' : isActive ? 'active' : '',
+      selected: isPinned,
+      parent: row,
+    }).classList.add('context-scope-pin-action');
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'context-scope-include-toggle';
+    toggle.dataset.promptTabToggle = String(tab.id);
+    toggle.setAttribute('aria-pressed', String(isIncluded));
+    toggle.title = isIncluded ? 'Remove this tab from the prompt tab list' : 'Include this tab in the prompt tab list';
+    toggle.textContent = isIncluded ? 'IN' : 'OUT';
+    if (isIncluded) toggle.classList.add('selected');
+    row.appendChild(toggle);
+    list.appendChild(row);
+  }
+  if (!filteredTabs.length) {
+    const empty = document.createElement('p');
+    empty.className = 'context-scope-empty';
+    empty.textContent = 'No matching tabs';
+    list.appendChild(empty);
+  }
+}
+
+function renderContextScopePromptControls(tabs = currentContext.tabs || []) {
+  const section = document.createElement('section');
+  section.className = 'context-scope-prompt-controls';
+
+  const header = document.createElement('div');
+  header.className = 'context-scope-section-head';
+  const title = document.createElement('span');
+  title.textContent = 'Tabs in prompt';
+  const count = document.createElement('small');
+  count.textContent = `${promptTabsCount(tabs)}/${tabs.length}`;
+  header.append(title, count);
+
+  const actions = document.createElement('div');
+  actions.className = 'context-scope-prompt-actions';
+  appendContextScopeMenuButton({
+    action: 'prompt-tabs-all',
+    label: 'Include all tabs',
+    detail: `${tabs.length}`,
+    selected: selectedTabs === null,
+    parent: actions,
+  });
+  appendContextScopeMenuButton({
+    action: 'prompt-tabs-none',
+    label: 'Page only',
+    detail: '0',
+    selected: Array.isArray(selectedTabs) && selectedTabs.length === 0,
+    parent: actions,
+  });
+
+  section.append(header, actions);
+  return section;
+}
+
+function renderContextScopeMenu(query = '', { focusSearch = false } = {}) {
+  if (!els.contextScopeMenu) return;
+  const searchQuery = String(query || '');
+  els.contextScopeMenu.innerHTML = '';
+
+  const actions = document.createElement('div');
+  actions.className = 'context-scope-actions';
+  appendContextScopeMenuButton({
+    action: 'chat-only',
+    label: 'Chat only',
+    detail: 'no page',
+    selected: contextScope.mode === CONTEXT_SCOPE_MODES.CHAT_ONLY,
+    parent: actions,
+  });
+  appendContextScopeMenuButton({
+    action: 'follow-active',
+    label: 'Follow active tab',
+    detail: 'live',
+    selected: contextScope.mode === CONTEXT_SCOPE_MODES.FOLLOW_ACTIVE,
+    parent: actions,
+  });
+  appendContextScopeMenuButton({ action: 'pin-active', label: 'Pin current tab', detail: 'lock', parent: actions });
+  if (contextScope.mode === CONTEXT_SCOPE_MODES.PINNED_TAB) {
+    appendContextScopeMenuButton({ action: 'unlock', label: 'Unlock pinned tab', detail: 'follow', parent: actions });
+  }
+  els.contextScopeMenu.appendChild(actions);
+
+  const tabs = currentContext.tabs || [];
+  if (tabs.length) {
+    els.contextScopeMenu.appendChild(renderContextScopePromptControls(tabs));
+
+    const search = document.createElement('input');
+    search.className = 'context-scope-search';
+    search.type = 'search';
+    search.placeholder = 'Search tabs';
+    search.autocomplete = 'off';
+    search.value = searchQuery;
+    els.contextScopeMenu.appendChild(search);
+
+    const list = document.createElement('div');
+    list.className = 'context-scope-list';
+    list.setAttribute('role', 'listbox');
+    els.contextScopeMenu.appendChild(list);
+    renderContextScopeTabList(searchQuery);
+
+    if (focusSearch) {
+      requestAnimationFrame(() => {
+        search.focus();
+        search.setSelectionRange(search.value.length, search.value.length);
+      });
+    }
+  }
+
+  els.contextScopeMenu.hidden = false;
+  renderContextScopeControls();
+}
+
+function makePinnedTabSessionTitle(tab = {}) {
+  const prefix = 'Hermes Browser Extension · ';
+  const maxTitleLength = Math.max(12, 100 - prefix.length);
+  const title = compactPinnedTitle(tab.title || tab.pinnedTitle || tab.url || tab.pinnedUrl || 'Pinned browser tab', maxTitleLength);
+  return `${prefix}${title}`;
+}
+
+async function ensureSessionForActiveScope({ focus = false } = {}) {
+  if (contextScope.mode !== CONTEXT_SCOPE_MODES.PINNED_TAB) {
+    await ensureDefaultBrowserSession({ focus });
+    return;
+  }
+  if (!settings.apiKey || !isConnected()) return;
+  const binding = await loadSessionBindingForActiveScope();
+  if (binding?.sessionId) {
+    const session = availableSessions.find((item) => item.id === binding.sessionId) || {
+      id: binding.sessionId,
+      title: binding.sessionTitle || binding.sessionId,
+      source: DEFAULT_SETTINGS.sessionSource,
+    };
+    await openHermesSession(session);
+    return;
+  }
+  await createHermesBrowserSession({ title: makePinnedTabSessionTitle(currentContext.activeTab || contextScope), focus });
+}
+
+async function applyContextScope(nextScope, { ensureSession = false } = {}) {
+  contextScope = normalizeContextScope(nextScope);
+  saveContextScopeForInstance();
+  syncSelectedTabsFromContextScope(currentContext.tabs || []);
+  renderContextScopeControls();
+  await loadMessagesForActiveScope();
+  if (ensureSession) await ensureSessionForActiveScope({ focus: false });
+  await refreshContext();
+}
+
+async function pinContextTab(tab) {
+  if (!tab?.id) return;
+  await applyContextScope(contextScopeFromTab(tab, contextScope), { ensureSession: true });
+}
+
+async function pinContextTabById(tabId) {
+  const id = Number(tabId);
+  if (!Number.isFinite(id)) return;
+  let tab = currentContext.tabs.find((item) => Number(item.id) === id) || null;
+  try {
+    const freshTab = await chrome.tabs.get(id);
+    if (freshTab?.id) tab = safeTab(freshTab);
+  } catch (_error) {
+    // The tab may have closed between render and click. Fall back to the
+    // snapshot from the menu when available so the user does not need a manual
+    // refresh just because the tab list is stale.
+  }
+  if (!tab) throw new Error('Tab is closed or no longer available.');
+  await pinContextTab(tab);
+}
+
+async function unlockContextScope() {
+  await applyContextScope({
+    ...contextScope,
+    mode: CONTEXT_SCOPE_MODES.FOLLOW_ACTIVE,
+    pinnedTabId: null,
+    pinnedWindowId: null,
+    pinnedTitle: '',
+    pinnedUrl: '',
+    selectedTabIds: [],
+  });
+}
+
+function setGatewayCapabilities(caps) {
+  gatewayCapabilities = caps || { ...DEFAULT_GATEWAY_CAPABILITIES };
+  renderCompatibilityPanel();
+  updateVoiceButtonState();
+}
+
+async function loadGatewayCapabilities({ quiet = false, publicOnly = false, healthOk = false } = {}) {
+  if (isRemoteWsMode()) {
+    setGatewayCapabilities({
+      ...DEFAULT_GATEWAY_CAPABILITIES,
+      source: 'remote-dashboard',
+      health: remoteWsConnection?.client?.readyState === 1,
+      auth: true,
+      models: true,
+      sessions: true,
+      sessionChat: true,
+      sessionChatStreaming: true,
+      skills: true,
+      dashboardWs: true,
+      warnings: [
+        'Remote dashboard mode uses WebSocket session/chat APIs; REST-only browser extension APIs stay unavailable.',
+        'Voice transcription unavailable — using browser speech fallback when available.',
+        'Image upload unavailable — pasted images stay inline only.',
+        'Automatic browser pairing unavailable — manual dashboard sign-in is required.',
+      ],
+    });
+    return gatewayCapabilities;
+  }
+  try {
+    const fetcher = publicOnly || !settings.apiKey ? publicApiFetch : apiFetch;
+    const response = await fetcher('/v1/capabilities', { method: 'GET', cache: 'no-store' });
+    const payload = await readJsonResponse(response);
+    if (!response.ok) throw new Error(`GET /v1/capabilities failed (${response.status})`);
+    setGatewayCapabilities(normalizeGatewayCapabilities(payload, { healthOk: true, hasApiKey: Boolean(settings.apiKey) }));
+  } catch (error) {
+    setGatewayCapabilities(normalizeGatewayCapabilities(null, {
+      healthOk,
+      hasApiKey: Boolean(settings.apiKey),
+      warning: error?.message || String(error),
+    }));
+    if (!quiet) setStatus('warn', 'Hermes compatibility fallback', 'This gateway does not expose /v1/capabilities yet. Browser-specific routes will stay in fallback mode.');
+  }
+  return gatewayCapabilities;
+}
+
+// The gateway mode is stored as a flat value (local-api/remote-api/
+// remote-dashboard) but the UI only asks one thing: Local or Remote. For
+// Remote, the transport is inferred from the API key field — a key present
+// means a remote API server, a blank key means the dashboard WebSocket. A
+// hidden <select> (#gatewayModeInput) stays the source of truth so the rest of
+// the settings code keeps reading one value.
+function gatewayLocationOf(mode) {
+  return normalizeGatewayMode(mode) === 'local-api' ? 'local' : 'remote';
+}
+
+function remoteGatewayModeForKey(apiKey) {
+  return String(apiKey || '').trim() ? 'remote-api' : 'remote-dashboard';
+}
+
+function renderGatewayModeCards() {
+  const location = gatewayLocationOf(els.gatewayModeInput?.value || settings.gatewayMode);
+  for (const card of document.querySelectorAll('[data-gateway-location]')) {
+    const selected = card.dataset.gatewayLocation === location;
+    card.classList.toggle('selected', selected);
+    card.setAttribute('aria-checked', String(selected));
+  }
+}
+
+function applyGatewayMode(mode) {
+  if (!els.gatewayModeInput) return;
+  els.gatewayModeInput.value = normalizeGatewayMode(mode);
+  // Reuse the existing change handler (URL default + help text), then repaint.
+  els.gatewayModeInput.dispatchEvent(new Event('change'));
+  renderGatewayModeCards();
+}
+
+async function fetchJsonNoStore(url) {
+  const response = await fetch(`${url}${String(url).includes('?') ? '&' : '?'}t=${Date.now()}`, { cache: 'no-store' });
+  if (!response.ok) throw new Error(`Fetch failed (${response.status})`);
+  return response.json();
+}
+
+async function loadExtensionBuildInfo() {
+  const runtime = globalThis.chrome?.runtime;
+  const candidates = ['build-info.json', 'extension/build-info.json'];
+  for (const candidate of candidates) {
+    try {
+      const url = typeof runtime?.getURL === 'function' ? runtime.getURL(candidate) : candidate;
+      const payload = await fetchJsonNoStore(url);
+      const commit = normalizeGitCommit(payload?.commit);
+      if (commit || payload?.version) return { ...payload, commit };
+    } catch {
+      // Build metadata is generated for dist builds. Source-loaded dev copies may not have it.
+    }
+  }
+  return null;
+}
+
+async function fetchLatestUpdateInfo() {
+  const [packagePayload, commitPayload] = await Promise.all([
+    fetchJsonNoStore(UPDATE_PACKAGE_URL),
+    fetchJsonNoStore(UPDATE_MAIN_COMMIT_URL).catch(() => ({})),
+  ]);
+  const latestVersion = String(packagePayload.version || '').trim();
+  if (!latestVersion) throw new Error('Latest package version was missing.');
+  return {
+    latestVersion,
+    latestCommit: normalizeGitCommit(commitPayload?.sha),
+  };
+}
+
+async function commitsBehindMainForBuild(currentCommit = '', latestCommit = '') {
+  const currentSha = normalizeGitCommit(currentCommit);
+  const latestSha = normalizeGitCommit(latestCommit);
+  if (!currentSha) return null;
+  if (latestSha && currentSha === latestSha) return 0;
+  const head = latestSha || 'main';
+  const response = await fetch(`${UPDATE_COMPARE_URL}/${encodeURIComponent(currentSha)}...${encodeURIComponent(head)}?t=${Date.now()}`, { cache: 'no-store' });
+  if (!response.ok) return null;
+  const payload = await response.json().catch(() => ({}));
+  return Math.max(0, Number.parseInt(payload.ahead_by, 10) || 0);
+}
+
+async function checkForUpdates() {
+  if (!els.checkUpdatesButton) return;
+  els.checkUpdatesButton.disabled = true;
+  els.checkUpdatesButton.textContent = 'Checking...';
+  renderVersionInfo('Checking GitHub main and this loaded build commit...');
+  try {
+    const [buildInfo, latestInfo] = await Promise.all([
+      loadExtensionBuildInfo(),
+      fetchLatestUpdateInfo(),
+    ]);
+    const currentCommit = normalizeGitCommit(buildInfo?.commit);
+    const commitsBehind = await commitsBehindMainForBuild(currentCommit, latestInfo.latestCommit);
+    renderVersionInfo(formatUpdateStatus({
+      latestVersion: latestInfo.latestVersion,
+      currentVersion: CURRENT_EXTENSION_VERSION,
+      currentCommit,
+      latestCommit: latestInfo.latestCommit,
+      commitsBehind,
+      buildDirty: Boolean(buildInfo?.dirty),
+    }));
+  } catch (error) {
+    renderVersionInfo(`${error?.message || String(error)} Open ${REPO_URL} for manual update instructions.`);
+  } finally {
+    els.checkUpdatesButton.disabled = false;
+    els.checkUpdatesButton.textContent = 'Check updates';
+  }
+}
+
+function updateConnectionPrompt() {
+  const state = currentConnectionState();
+  const connected = state.connected;
+  const summary = currentGatewaySummary();
+  els.connectPanel.hidden = connected;
+  els.connectionPill.textContent = '●';
+  els.connectionPill.className = `connection-pill ${state.pillClass || 'warn'}`;
+  els.connectionPill.title = connectionStateTitle(state, summary);
+  els.connectionPill.setAttribute('aria-label', connected ? 'Hermes connected' : `Hermes ${state.state}`);
+  if (!connected) {
+    if (state.state === 'connecting') {
+      els.sendButton.textContent = 'Checking...';
+      els.connectStatus.textContent = `Checking ${summary.title} at ${summary.normalizedUrl}...`;
+      setStatus('warn', 'Checking Hermes', `${summary.title}: ${summary.normalizedUrl}`);
+    } else if (state.state === 'unreachable') {
+      els.sendButton.textContent = 'Reconnect';
+      els.connectStatus.textContent = currentConnectionTroubleshooting(state);
+      setStatus('error', 'Hermes API unavailable', currentConnectionTroubleshooting(state) || `${summary.title} is not responding. Start Hermes Desktop/Gateway, then reconnect.`);
+    } else {
+      els.sendButton.textContent = 'Connect first';
+      if (isRemoteWsMode()) {
+        els.connectStatus.textContent = 'Enter your dashboard https URL in Settings and sign in to it in a browser tab.';
+        setStatus('warn', 'Set a remote dashboard', 'Enter your dashboard https URL in Settings and sign in to it in a browser tab.');
+      } else {
+        els.connectStatus.textContent = `${summary.title}. Click Connect to Hermes or use Manual setup.`;
+        setStatus('warn', 'Connect Hermes', `${summary.title}. Click Connect to Hermes or use Manual setup.`);
+      }
+    }
+  } else {
+    els.sendButton.textContent = sending ? 'Hermes running' : 'Ask Hermes';
+    els.connectStatus.textContent = 'Connected to Hermes. You can start chatting with page context.';
   }
   updateComposerBusyState();
 }
 
-function updateComposerBusyState() {
-  if (els.stopButton) {
-    els.stopButton.hidden = !sending;
-    els.stopButton.disabled = !sending;
+function setComposerButtonState(button, state = {}) {
+  if (!button) return;
+  button.hidden = Boolean(state.hidden);
+  button.disabled = Boolean(state.disabled);
+  if (state.label) {
+    button.title = state.label;
+    button.setAttribute('aria-label', state.label);
   }
+}
+
+function canSteerActiveRun() {
+  return Boolean(isRemoteWsMode() || gatewayCapabilities.runSteer);
+}
+
+function currentComposerDraftState() {
+  return composerControlState({
+    connected: isConnected(),
+    sending,
+    draftText: els.input?.value || '',
+    attachmentCount: attachments.length,
+    canSteer: canSteerActiveRun(),
+  });
+}
+
+function updateComposerBusyState() {
+  const state = currentComposerDraftState();
+  setComposerButtonState(els.inlineSendButton, state.controls.inlineSend);
+  setComposerButtonState(els.stopButton, state.controls.stop);
+  setComposerButtonState(els.queueButton, state.controls.queue);
+  setComposerButtonState(els.steerButton, state.controls.steer);
+  els.composerDropZone?.classList.toggle('busy-draft', state.busyDraft);
+  els.composerDropZone?.classList.toggle('can-steer', state.busyDraft && !state.controls.steer.hidden);
   if (els.sendButton) {
-    els.sendButton.disabled = !settings.apiKey && !sending;
-    if (settings.apiKey) els.sendButton.textContent = sending ? 'Queue message' : 'Ask Hermes';
+    els.sendButton.disabled = state.mainButton.disabled;
+    if (isConnected()) els.sendButton.textContent = state.mainButton.label;
   }
   renderQueueNotice();
+}
+
+function queuedTurnSteerText(turn = queuedTurn) {
+  return String(turn?.text || '').trim();
 }
 
 function renderQueueNotice() {
@@ -178,8 +1021,34 @@ function renderQueueNotice() {
     return;
   }
   const count = queuedTurn.attachments?.length || 0;
+  const steerText = queuedTurnSteerText(queuedTurn);
+  const actionState = queuedMessageControlState({ sending, text: steerText, canSteer: canSteerActiveRun() });
   els.queueNotice.hidden = false;
-  els.queueNotice.textContent = `Queued next message${count ? ` · ${count} attachment${count === 1 ? '' : 's'}` : ''}. It will send after the current turn stops or finishes.`;
+  els.queueNotice.textContent = '';
+
+  const main = document.createElement('span');
+  main.className = 'queue-notice-main';
+  main.textContent = `Queued next message${count ? ` · ${count} attachment${count === 1 ? '' : 's'}` : ''}. It will send after the current turn stops or finishes.`;
+
+  const actions = document.createElement('div');
+  actions.className = 'queue-notice-actions';
+
+  const steer = document.createElement('button');
+  steer.type = 'button';
+  steer.dataset.queuedAction = 'steer';
+  steer.textContent = actionState.steer.label;
+  steer.title = actionState.steer.title;
+  steer.disabled = actionState.steer.disabled;
+
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.dataset.queuedAction = 'delete';
+  remove.textContent = actionState.delete.label;
+  remove.title = actionState.delete.title;
+
+  if (!actionState.steer.hidden) actions.append(steer);
+  actions.append(remove);
+  els.queueNotice.append(main, actions);
 }
 
 function queueCurrentDraft() {
@@ -189,10 +1058,90 @@ function queueCurrentDraft() {
   els.input.value = '';
   clearAttachments();
   renderSkillSuggestions();
-  renderQueueNotice();
+  updateComposerBusyState();
   setStatus('ok', 'Message queued', 'Hermes will send it after the current turn finishes or stops.');
   els.input.focus();
   return true;
+}
+
+function deleteQueuedTurn() {
+  if (!queuedTurn) return false;
+  queuedTurn = null;
+  renderQueueNotice();
+  setStatus('ok', 'Queued message deleted', 'The current Hermes turn will continue without sending the queued draft.');
+  els.input.focus();
+  return true;
+}
+
+async function sendSteerText(text) {
+  const steerText = String(text || '').trim();
+  if (!steerText) return false;
+  if (!sending) {
+    setStatus('warn', 'Nothing to steer', 'Hermes is not currently running. Send or queue the message instead.');
+    return false;
+  }
+  if (isRemoteWsMode()) {
+    const connection = await ensureRemoteWsClient();
+    const sessionId = await ensureRemoteWsSession(connection);
+    await connection.client.request(WS_METHODS.promptSubmit, { session_id: sessionId, text: `/steer ${steerText}` });
+    return true;
+  }
+  if (!canSteerActiveRun()) {
+    throw new Error('Connected Hermes runtime does not advertise active-run steering yet. Queue the draft instead, or update Hermes Gateway when /v1/runs/{run_id}/steer is available.');
+  }
+  if (!activeRunId) {
+    throw new Error('Active run id is not available yet. Wait for Hermes to start streaming, then steer again.');
+  }
+  const response = await apiFetch(`/v1/runs/${encodeURIComponent(activeRunId)}/steer`, {
+    method: 'POST',
+    body: JSON.stringify({ input: steerText, message: steerText }),
+  });
+  const payload = await readJsonResponse(response);
+  if (!response.ok) {
+    const detail = payload?.error?.message || payload?.error || payload?.message || `Hermes steer failed (${response.status})`;
+    if (response.status === 404) {
+      throw new Error(`${detail}. Update Hermes Gateway to a build with /v1/runs/{run_id}/steer support, then reload the extension.`);
+    }
+    throw new Error(detail);
+  }
+  return true;
+}
+
+async function steerCurrentDraft() {
+  const text = els.input.value.trim();
+  if (!text) return false;
+  try {
+    await sendSteerText(text);
+    els.input.value = '';
+    renderSkillSuggestions();
+    updateComposerBusyState();
+    setStatus('ok', 'Steered current run', 'Hermes will receive this guidance inside the active turn.');
+    els.input.focus();
+    return true;
+  } catch (error) {
+    setStatus('warn', 'Steer failed', error?.message || String(error));
+    els.input.focus();
+    return false;
+  }
+}
+
+async function steerQueuedTurn() {
+  if (!queuedTurn) return false;
+  const text = queuedTurnSteerText(queuedTurn);
+  if (!text) return false;
+  try {
+    await sendSteerText(text);
+    if (queuedTurn.attachments?.length) queuedTurn = { text: '', attachments: queuedTurn.attachments };
+    else queuedTurn = null;
+    renderQueueNotice();
+    setStatus('ok', 'Steered queued message', 'The queued text was injected into the active run.');
+    els.input.focus();
+    return true;
+  } catch (error) {
+    setStatus('warn', 'Steer failed', error?.message || String(error));
+    els.input.focus();
+    return false;
+  }
 }
 
 function isAbortError(error) {
@@ -202,10 +1151,409 @@ function isAbortError(error) {
 async function stopCurrentTurn() {
   if (!sending) return;
   setStatus('warn', 'Stopping Hermes', activeRunId ? `Interrupt requested for ${activeRunId}` : 'Closing the active browser stream');
-  if (activeRunId) {
+  if (activeRunId && !isRemoteWsMode()) {
     apiFetch(`/v1/runs/${encodeURIComponent(activeRunId)}/stop`, { method: 'POST' }).catch(() => {});
   }
   activeAbortController?.abort();
+}
+
+const VOICE_AUDIO_MIME_TYPES = Object.freeze([
+  'audio/webm;codecs=opus',
+  'audio/webm',
+  'audio/mp4',
+  'audio/ogg;codecs=opus',
+  'audio/ogg',
+  'audio/wav',
+]);
+const MICROPHONE_PERMISSION_PAGE = 'request-permissions.html';
+const VOICE_DICTATION_PAGE = 'voice-dictation.html';
+const VOICE_DRAFT_STORAGE_KEY = 'hermesVoiceDraft';
+const VOICE_DRAFT_MAX_AGE_MS = 10 * 60 * 1000;
+
+function speechRecognitionConstructor() {
+  return window.SpeechRecognition || window.webkitSpeechRecognition || null;
+}
+
+function canRecordVoiceAudio() {
+  return Boolean(navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined');
+}
+
+function canUseHermesVoiceTranscription() {
+  return Boolean(settings.apiKey && gatewayCapabilities.audioTranscription && canRecordVoiceAudio());
+}
+
+function browserSpeechAvailable() {
+  return Boolean(speechRecognitionConstructor());
+}
+
+function preferredVoiceMimeType() {
+  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') return '';
+  return VOICE_AUDIO_MIME_TYPES.find((type) => MediaRecorder.isTypeSupported(type)) || '';
+}
+
+function chromeRuntimeErrorMessage() {
+  try {
+    return globalThis.chrome?.runtime?.lastError?.message || '';
+  } catch {
+    return '';
+  }
+}
+
+function chromePermissionCall(method, details) {
+  return new Promise((resolve, reject) => {
+    try {
+      method.call(globalThis.chrome.permissions, details, (value) => {
+        const runtimeError = chromeRuntimeErrorMessage();
+        if (runtimeError) reject(new Error(runtimeError));
+        else resolve(Boolean(value));
+      });
+    } catch (error) {
+      reject(error);
+    }
+  });
+}
+
+async function ensureExtensionAudioPermission() {
+  const permissions = globalThis.chrome?.permissions;
+  if (!permissions) return true;
+  const details = { permissions: ['audioCapture'] };
+  try {
+    if (permissions.request) return await chromePermissionCall(permissions.request, details);
+    if (permissions.contains) return await chromePermissionCall(permissions.contains, details);
+    return true;
+  } catch (error) {
+    console.warn('Hermes Browser could not request audioCapture permission', error);
+    return false;
+  }
+}
+
+function microphonePermissionError(message = microphonePermissionHelp()) {
+  const error = new Error(message);
+  error.name = 'NotAllowedError';
+  return error;
+}
+
+async function microphonePermissionState() {
+  if (!navigator.permissions?.query) return 'unknown';
+  try {
+    const permission = await navigator.permissions.query({ name: 'microphone' });
+    return permission.state || 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
+async function openMicrophonePermissionPage() {
+  const url = globalThis.chrome?.runtime?.getURL?.(MICROPHONE_PERMISSION_PAGE) || MICROPHONE_PERMISSION_PAGE;
+  if (globalThis.chrome?.tabs?.create) {
+    await globalThis.chrome.tabs.create({ url, active: true });
+    return;
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+function microphoneSettingsUrl() {
+  const runtimeId = globalThis.chrome?.runtime?.id || '';
+  const site = encodeURIComponent(`chrome-extension://${runtimeId}/`);
+  return `chrome://settings/content/siteDetails?site=${site}`;
+}
+
+async function openMicrophoneSettingsPage() {
+  const url = microphoneSettingsUrl();
+  if (globalThis.chrome?.tabs?.create) {
+    await globalThis.chrome.tabs.create({ url, active: true });
+    return;
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+async function openVoiceDictationPage(detail = 'Opening a Hermes Voice Dictation tab. Record there; the transcript will return to this composer automatically.') {
+  setStatus('warn', 'Opening voice dictation tab', detail);
+  const url = globalThis.chrome?.runtime?.getURL?.(VOICE_DICTATION_PAGE) || VOICE_DICTATION_PAGE;
+  if (globalThis.chrome?.tabs?.create) {
+    await globalThis.chrome.tabs.create({ url, active: true });
+    return;
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+function insertExternalVoiceTranscript(transcript = '', source = 'voice dictation') {
+  const spoken = String(transcript || '').trim();
+  if (!spoken) return false;
+  const current = els.input.value.trim();
+  els.input.value = [current, spoken].filter(Boolean).join(current && spoken ? ' ' : '');
+  renderContextWindow();
+  renderSkillSuggestions();
+  els.input.focus();
+  setStatus('ok', 'Voice dictation ready', `Transcript inserted from ${source}.`);
+  return true;
+}
+
+async function consumeVoiceDraft(draft = null) {
+  if (!draft?.transcript) return false;
+  const age = Math.abs(Date.now() - Number(draft.ts || 0));
+  if (!Number.isFinite(age) || age > VOICE_DRAFT_MAX_AGE_MS) {
+    await globalThis.chrome?.storage?.local?.remove?.(VOICE_DRAFT_STORAGE_KEY);
+    return false;
+  }
+  const inserted = insertExternalVoiceTranscript(draft.transcript, draft.source || 'voice dictation tab');
+  if (inserted) await globalThis.chrome?.storage?.local?.remove?.(VOICE_DRAFT_STORAGE_KEY);
+  return inserted;
+}
+
+async function consumePendingVoiceDraft() {
+  const storage = globalThis.chrome?.storage?.local;
+  if (!storage?.get) return false;
+  const stored = await storage.get([VOICE_DRAFT_STORAGE_KEY]);
+  return consumeVoiceDraft(stored?.[VOICE_DRAFT_STORAGE_KEY]);
+}
+
+async function waitForMicrophonePermission({ timeoutMs = 60_000, intervalMs = 500 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const state = await microphonePermissionState();
+    if (state === 'granted') return true;
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+  return false;
+}
+
+async function requestMicrophoneOriginPermissionViaPage(detail = 'Opening a temporary Hermes permission tab because Chrome can suppress mic prompts inside extension side panels.') {
+  setStatus('warn', 'Microphone permission needed', detail);
+  await openMicrophonePermissionPage();
+  const granted = await waitForMicrophonePermission();
+  if (granted) {
+    setStatus('ok', 'Microphone permission enabled', 'Starting Hermes voice recording now.');
+    return true;
+  }
+  throw microphonePermissionError('Microphone access was not granted. Use the Hermes permission tab or Chrome extension details to enable Microphone, then click the mic again.');
+}
+
+async function ensureMicrophoneOriginPermission() {
+  const state = await microphonePermissionState();
+  if (state === 'granted' || state === 'unknown') return true;
+  const error = microphonePermissionError('Microphone access is blocked or pending for this extension origin. Use the Hermes Voice Dictation tab to grant/record from a visible extension page.');
+  error.voiceDictationPageFallback = true;
+  throw error;
+}
+
+async function getMicrophoneStreamWithPermissionRetry() {
+  try {
+    return await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+  } catch (error) {
+    if (isMicrophonePermissionError(error)) error.voiceDictationPageFallback = true;
+    throw error;
+  }
+}
+
+function updateVoiceButtonState() {
+  if (!els.voiceButton) return;
+  const supported = canUseHermesVoiceTranscription() || browserSpeechAvailable();
+  els.voiceButton.disabled = !supported;
+  els.voiceButton.classList.toggle('recording', dictating);
+  els.voiceButton.classList.toggle('active', dictating);
+  const mode = canUseHermesVoiceTranscription() ? 'Hermes STT' : 'browser speech fallback';
+  els.voiceButton.title = !supported
+    ? 'Voice dictation is not supported in this browser or connected Hermes runtime'
+    : (dictating ? `Stop voice dictation (${mode})` : `Start voice dictation (${mode})`);
+  els.voiceButton.setAttribute('aria-label', els.voiceButton.title);
+}
+
+function applyDictationTranscript(transcript = '') {
+  const spoken = String(transcript || '').trim();
+  els.input.value = [dictationBaseText, spoken].filter(Boolean).join(dictationBaseText && spoken ? ' ' : '');
+  renderContextWindow();
+  renderSkillSuggestions();
+}
+
+function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error || new Error('Could not read voice recording'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function cleanupVoiceRecorder() {
+  voiceRecorderStream?.getTracks?.().forEach((track) => track.stop());
+  voiceRecorderStream = null;
+  voiceRecorder = null;
+  voiceRecorderChunks = [];
+}
+
+async function transcribeVoiceRecording(blob) {
+  if (!canUseHermesVoiceTranscription()) {
+    const error = new Error('Hermes audio transcription is unavailable on this gateway.');
+    error.fallbackToWebSpeech = true;
+    throw error;
+  }
+  const dataUrl = await blobToDataUrl(blob);
+  const response = await apiFetch(AUDIO_TRANSCRIBE_ENDPOINT, {
+    method: 'POST',
+    body: JSON.stringify(buildAudioTranscriptionBody(dataUrl, blob.type || 'audio/webm')),
+  });
+  if (!response.ok) {
+    const body = await response.text().catch(() => '');
+    const error = new Error(body || `Hermes voice transcription failed (${response.status})`);
+    error.status = response.status;
+    error.fallbackToWebSpeech = shouldFallbackToWebSpeechForTranscription(response.status);
+    throw error;
+  }
+  const payload = await response.json();
+  return String(payload?.transcript || '').trim();
+}
+
+function ensureSpeechRecognition() {
+  if (speechRecognition) return speechRecognition;
+  const Recognition = speechRecognitionConstructor();
+  if (!Recognition) return null;
+  const recognition = new Recognition();
+  recognition.continuous = true;
+  recognition.interimResults = true;
+  recognition.lang = navigator.language || 'en-US';
+  recognition.onresult = (event) => {
+    let interim = '';
+    for (let index = event.resultIndex; index < event.results.length; index += 1) {
+      const transcript = event.results[index]?.[0]?.transcript || '';
+      if (event.results[index]?.isFinal) dictationFinalText = `${dictationFinalText} ${transcript}`.trim();
+      else interim = `${interim} ${transcript}`.trim();
+    }
+    applyDictationTranscript([dictationFinalText, interim].filter(Boolean).join(' '));
+  };
+  recognition.onerror = (event) => {
+    if (isMicrophonePermissionError(event)) {
+      setStatus('warn', 'Microphone permission blocked', microphonePermissionHelp());
+      return;
+    }
+    setStatus('warn', 'Voice dictation stopped', event.error || 'Speech recognition error');
+  };
+  recognition.onend = () => {
+    dictating = false;
+    updateVoiceButtonState();
+  };
+  speechRecognition = recognition;
+  return speechRecognition;
+}
+
+function startWebSpeechDictation(detail = 'Speak to dictate into the Hermes composer.') {
+  const recognition = ensureSpeechRecognition();
+  if (!recognition) return false;
+  dictationFinalText = '';
+  try {
+    recognition.start();
+    dictating = true;
+    updateVoiceButtonState();
+    setStatus('ok', 'Listening', detail);
+    return true;
+  } catch (error) {
+    dictating = false;
+    updateVoiceButtonState();
+    setStatus('warn', 'Voice dictation unavailable', error?.message || String(error));
+    return false;
+  }
+}
+
+async function startRecorderDictation() {
+  const permitted = await ensureExtensionAudioPermission();
+  if (!permitted) {
+    throw microphonePermissionError();
+  }
+  await ensureMicrophoneOriginPermission();
+  const stream = await getMicrophoneStreamWithPermissionRetry();
+  const mimeType = preferredVoiceMimeType();
+  const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+  voiceRecorderStream = stream;
+  voiceRecorder = recorder;
+  voiceRecorderChunks = [];
+
+  recorder.ondataavailable = (event) => {
+    if (event.data?.size > 0) voiceRecorderChunks.push(event.data);
+  };
+  recorder.onerror = (event) => {
+    cleanupVoiceRecorder();
+    dictating = false;
+    updateVoiceButtonState();
+    setStatus('warn', 'Voice recording failed', event?.error?.message || 'Could not capture microphone audio.');
+  };
+  recorder.onstop = async () => {
+    const chunks = voiceRecorderChunks;
+    const recordingType = recorder.mimeType || mimeType || 'audio/webm';
+    cleanupVoiceRecorder();
+    dictating = false;
+    updateVoiceButtonState();
+    if (!chunks.length) {
+      setStatus('warn', 'No speech captured', 'Try recording again.');
+      return;
+    }
+    try {
+      setStatus('ok', 'Transcribing voice', 'Using Hermes speech-to-text, matching Desktop dictation.');
+      const transcript = await transcribeVoiceRecording(new Blob(chunks, { type: recordingType }));
+      if (!transcript) {
+        setStatus('warn', 'No speech detected', 'Try recording again.');
+        return;
+      }
+      applyDictationTranscript(transcript);
+      setStatus('ok', 'Voice dictation ready', 'Transcript inserted into the composer.');
+    } catch (error) {
+      if (error?.fallbackToWebSpeech && startWebSpeechDictation('Hermes transcription route is unavailable. Using browser speech fallback; speak again.')) {
+        return;
+      }
+      setStatus('warn', 'Voice transcription failed', error?.message || String(error));
+    }
+  };
+
+  recorder.start();
+  dictating = true;
+  updateVoiceButtonState();
+  setStatus('ok', 'Recording voice', 'Click the mic again to transcribe with Hermes speech-to-text.');
+}
+
+function stopRecorderDictation() {
+  const recorder = voiceRecorder;
+  if (!recorder) return false;
+  try {
+    if (recorder.state !== 'inactive') recorder.stop();
+  } catch (error) {
+    cleanupVoiceRecorder();
+    dictating = false;
+    updateVoiceButtonState();
+    setStatus('warn', 'Voice recording failed', error?.message || String(error));
+  }
+  return true;
+}
+
+async function toggleVoiceDictation() {
+  if (dictating) {
+    if (stopRecorderDictation()) return;
+    speechRecognition?.stop?.();
+    return;
+  }
+  dictationBaseText = els.input.value.trim();
+  dictationFinalText = '';
+  await loadGatewayCapabilities({ quiet: true, healthOk: isConnected() }).catch(() => {});
+  if (!canUseHermesVoiceTranscription() && startWebSpeechDictation('Hermes transcription route is unavailable. Using browser speech fallback.')) return;
+  if (canUseHermesVoiceTranscription()) {
+    try {
+      await startRecorderDictation();
+      return;
+    } catch (error) {
+      console.warn('Hermes voice recorder unavailable', error);
+      cleanupVoiceRecorder();
+      dictating = false;
+      updateVoiceButtonState();
+      if (isMicrophonePermissionError(error)) {
+        await openVoiceDictationPage('Comet/Chromium blocked microphone capture inside the side panel. Use this visible Hermes Voice tab once; it will transcribe locally through Hermes and send the text back here.');
+        return;
+      }
+      if (startWebSpeechDictation('Hermes microphone capture failed. Using browser speech fallback.')) return;
+      setStatus('warn', 'Voice dictation unavailable', error?.message || String(error));
+      return;
+    }
+  }
+  if (startWebSpeechDictation()) return;
+  await openVoiceDictationPage('This side panel context cannot capture microphone audio directly. Use the Hermes Voice tab to dictate into the composer.');
+  updateVoiceButtonState();
 }
 
 function formatNumber(value = 0) {
@@ -227,14 +1575,20 @@ function estimateLocalSessionTokens(userText = '') {
 const TEXT_ATTACHMENT_LIMIT = 12_000;
 const IMAGE_ATTACHMENT_TOKEN_ESTIMATE = 1_200;
 const BROWSER_IMAGE_UPLOAD_ENDPOINT = '/api/browser-extension/uploads/images';
+const UPDATE_PACKAGE_URL = 'https://raw.githubusercontent.com/abundantbeing/hermes-browser-extension/main/package.json';
+const UPDATE_MAIN_COMMIT_URL = 'https://api.github.com/repos/abundantbeing/hermes-browser-extension/commits/main';
+const UPDATE_COMPARE_URL = 'https://api.github.com/repos/abundantbeing/hermes-browser-extension/compare';
+const REPO_URL = 'https://github.com/abundantbeing/hermes-browser-extension';
+const runtimeManifest = globalThis.chrome?.runtime?.getManifest?.() || {};
+const CURRENT_EXTENSION_VERSION = normalizeExtensionVersion(runtimeManifest, els.versionLabel?.textContent);
 
 const COLOR_MODES = new Set(['light', 'dark', 'system']);
 const APPEARANCE_THEMES = Object.freeze([
   {
     value: 'nous',
     name: 'Nous',
-    description: 'Glass neutrals with Nous blue accents',
-    preview: { bg: '#edf3ff', panel: '#ffffff', text: '#202331', muted: '#65677a', accent: '#9dbdff' },
+    description: 'Ink blue with soft-white Desktop accents',
+    preview: { bg: '#0505e8', panel: '#0505e8', text: '#f8faff', muted: '#dbe6ff', accent: '#f8faff' },
   },
   {
     value: 'midnight',
@@ -422,11 +1776,19 @@ function renderAttachments() {
     pill.append(icon, label, close);
     els.attachmentList.appendChild(pill);
   }
+  updateComposerBusyState();
 }
 
 async function uploadImageAttachment(attachment) {
   if (!attachment || attachment.kind !== 'image' || !attachment.dataUrl || attachment.localPath || !settings.apiKey) {
     return attachment;
+  }
+  if (!gatewayCapabilities.imageUpload) {
+    return {
+      ...attachment,
+      uploadSkipped: true,
+      uploadError: 'Image upload unavailable — pasted image stayed inline only.',
+    };
   }
   const response = await apiFetch(BROWSER_IMAGE_UPLOAD_ENDPOINT, {
     method: 'POST',
@@ -465,6 +1827,7 @@ async function saveImageAttachmentsForTurn(items = []) {
   if (!settings.apiKey) return items;
   let saved = 0;
   let failed = 0;
+  let skipped = 0;
   const next = [];
   for (const attachment of items) {
     if (attachment.kind !== 'image' || !attachment.dataUrl || attachment.localPath) {
@@ -474,6 +1837,7 @@ async function saveImageAttachmentsForTurn(items = []) {
     try {
       const uploaded = await uploadImageAttachment(attachment);
       if (uploaded.localPath) saved += 1;
+      if (uploaded.uploadSkipped) skipped += 1;
       next.push(uploaded);
     } catch (error) {
       failed += 1;
@@ -481,6 +1845,7 @@ async function saveImageAttachmentsForTurn(items = []) {
     }
   }
   if (saved) setStatus('ok', 'Image ready for Hermes vision', `${saved} pasted image${saved === 1 ? '' : 's'} saved locally`);
+  if (skipped) setStatus('warn', 'Image stayed inline only', `${skipped} image${skipped === 1 ? '' : 's'} kept as inline context because this Hermes runtime has no image upload route.`);
   if (failed) setStatus('warn', 'Image stayed inline only', `${failed} image${failed === 1 ? '' : 's'} could not be saved locally`);
   return next;
 }
@@ -681,11 +2046,6 @@ function outboundContent(prompt = '', items = attachments) {
   ];
 }
 
-function modelDisplayName(model = {}) {
-  const raw = String(model.label || model.name || model.id || DEFAULT_SETTINGS.model);
-  return raw.includes(':') ? raw.split(':').slice(1).join(':') : raw;
-}
-
 function modelProviderLabel(model = {}) {
   return String(model.providerLabel || model.provider || model.owner || 'Models');
 }
@@ -714,8 +2074,9 @@ function renderModelOptions(models = availableModels) {
     if (!selectedModelProvider || !normalized.some((model) => modelProviderLabel(model) === selectedModelProvider)) {
       selectedModelProvider = providerLabel;
     }
+    const runtimeStatus = modelRuntimeStatus(selected);
     els.currentModelName.textContent = modelDisplayName(selected);
-    els.currentModelName.title = `${selected.providerLabel || selected.provider || ''} ${selected.id}`.trim();
+    els.currentModelName.title = `${selected.providerLabel || selected.provider || ''} ${selected.rawModelId || selected.id} · ${runtimeStatus.detail}`.trim();
     updateModelButtonMeta();
   }
   renderModelMenu();
@@ -787,10 +2148,13 @@ function renderModelMenu(query = els.modelSearchInput?.value || '') {
     els.modelMenuList.appendChild(title);
 
     for (const model of group.models) {
+      const runtimeStatus = modelRuntimeStatus(model);
+      const requestable = isModelRuntimeSelectable(model);
       const button = document.createElement('button');
       button.type = 'button';
-      button.className = `model-option ${model.selected ? 'selected' : ''}`.trim();
+      button.className = `model-option ${model.selected ? 'selected' : ''} ${requestable ? '' : 'observed'}`.trim();
       button.dataset.modelId = model.id;
+      button.title = runtimeStatus.detail;
 
       const name = document.createElement('span');
       name.className = 'model-option-name';
@@ -798,7 +2162,7 @@ function renderModelMenu(query = els.modelSearchInput?.value || '') {
 
       const meta = document.createElement('span');
       meta.className = 'model-option-meta';
-      meta.textContent = model.selected ? '✓' : (model.contextTokens ? formatTokens(model.contextTokens).replace(' tokens', '') : '');
+      meta.textContent = model.selected ? '✓' : (!requestable ? 'observed' : (model.contextTokens ? formatTokens(model.contextTokens).replace(' tokens', '') : runtimeStatus.label));
 
       button.append(name, meta);
       button.addEventListener('click', () => applySelectedModel(model.id, { keepOpen: true }));
@@ -846,7 +2210,9 @@ function renderContextWindow(userText = els.input?.value || '') {
     userText,
     activeTab: currentContext.activeTab,
     tabs: currentContext.tabs,
+    selectedTabs: currentContext.selectedTabs,
     pageContext: currentContext.pageContext,
+    contextScope,
     settings,
   });
   const sessionTokens = estimateLocalSessionTokens(userText);
@@ -862,19 +2228,22 @@ function renderContextWindow(userText = els.input?.value || '') {
     : `${formatNumber(sessionTokens)} estimated session tokens · unknown max context`;
   els.contextMeterFill.style.width = stats.modelContextTokens ? `${Math.min(100, Math.max(0, meter.percent))}%` : '0%';
 
-  const attachedParts = [stats.parts.selectedText, stats.parts.pageMetadata, stats.parts.youtubeTranscript, stats.parts.pageText]
-    .filter((part) => part?.enabled);
-  const attachedChars = attachedParts.reduce((total, part) => total + Number(part.chars || 0), 0);
-  const attachedTokens = attachedParts.reduce((total, part) => total + Number(part.estimatedTokens || 0), 0);
-  const adapter = currentContext.pageContext?.youtubeTranscript?.ok ? 'YouTube + DOM' : (currentContext.pageContext?.restricted ? 'Restricted' : 'DOM');
-  els.contextChipLabel.textContent = `📎 ${adapter} · ${formatNumber(attachedChars)} chars · ~${formatNumber(attachedTokens)} tok`;
-  els.contextChip.title = currentContext.activeTab?.url || '';
-  els.contextPreview.textContent = [
-    currentContext.activeTab?.title || '(unknown tab)',
-    currentContext.activeTab?.url || '',
-    '',
-    clampText(currentContext.pageContext?.selectedText || currentContext.pageContext?.text || currentContext.pageContext?.reason || currentContext.pageContext?.error || 'No readable page text captured yet.', 900),
-  ].filter(Boolean).join('\n');
+  const pc = currentContext?.pageContext;
+  if (contextScope.mode === CONTEXT_SCOPE_MODES.CHAT_ONLY) {
+    els.contextChipLabel.textContent = '💬 Chat only';
+    els.contextChip.title = 'No browser tab, selected text, open tabs, metadata, transcript, or page text will be attached.';
+    els.contextPreview.textContent = 'Chat only mode is active. Hermes will not read or attach browser context for this turn.';
+  } else {
+    const chip = contextChipSummary({ pageContext: pc, activeTab: currentContext.activeTab, parts: stats.parts });
+    els.contextChipLabel.textContent = chip.label;
+    els.contextChip.title = chip.title;
+    els.contextPreview.textContent = [
+      currentContext.activeTab?.title || '(unknown tab)',
+      currentContext.activeTab?.url || '',
+      '',
+      clampText(pc?.selectedText || pc?.text || pc?.reason || pc?.error || 'No readable page text captured yet.', 900),
+    ].filter(Boolean).join('\n');
+  }
 
   const rows = [
     ['User draft', stats.parts.userRequest],
@@ -911,26 +2280,145 @@ function applySelectedModel(selectedId, { persist = true, keepOpen = false } = {
     els.modelMenuButton.setAttribute('aria-expanded', 'false');
   }
   if (persist) chrome.storage.local.set({ hermesBrowserSettings: settings });
+  if (persist && selected) {
+    const status = modelRuntimeStatus(selected);
+    if (!isModelRuntimeSelectable(selected)) {
+      setStatus('warn', 'Observed model selected', `${modelProviderLabel(selected)} · ${modelDisplayName(selected)}. ${status.detail}`);
+    } else {
+      setStatus('ok', 'Hermes model selected', `${modelProviderLabel(selected)} · ${modelDisplayName(selected)}`);
+    }
+  }
 }
 
-async function loadModels({ quiet = false, payload = null } = {}) {
+function renderModelRefreshState() {
+  const state = modelRefreshControlState({ refreshing: modelsRefreshing });
+  if (els.refreshModelsButton) {
+    els.refreshModelsButton.disabled = state.disabled;
+    els.refreshModelsButton.textContent = state.label;
+    els.refreshModelsButton.title = state.title;
+    els.refreshModelsButton.setAttribute('aria-label', state.title);
+    els.refreshModelsButton.setAttribute('aria-busy', state.ariaBusy);
+    els.refreshModelsButton.classList.toggle('model-refreshing', modelsRefreshing);
+  }
+  if (els.modelRefreshStatus) {
+    els.modelRefreshStatus.textContent = state.status;
+    els.modelRefreshStatus.hidden = !state.status;
+  }
+}
+
+async function loadModels({ quiet = false, payload = null, refresh = false } = {}) {
+  const trackRefresh = Boolean(refresh && !payload);
+  if (trackRefresh) {
+    if (modelsRefreshing) return;
+    modelsRefreshing = true;
+    renderModelRefreshState();
+    if (!quiet) setStatus('ok', 'Refreshing models', 'Syncing Hermes model catalog… this can take 20–30 seconds.');
+  }
   try {
     let data = payload;
-    if (!data) {
-      const response = await apiFetch('/v1/models', { method: 'GET' });
-      data = await readJsonResponse(response);
-      if (!response.ok) throw new Error(data?.error?.message || data?.error || `Model list failed (${response.status})`);
+    let registryModels = [];
+    let registrySource = '';
+
+    if (!data && isRemoteWsMode()) {
+      // Remote reads go over the WS (REST is CORS-blocked). Only possible once
+      // a socket is open; otherwise keep the default model until connected.
+      if (remoteWsConnection?.client?.readyState !== 1) {
+        availableModels = normalizeHermesModels([], settings.model);
+        renderModelOptions(availableModels);
+        return;
+      }
+      data = await remoteWsConnection.client.request(WS_METHODS.modelOptions);
+      registrySource = 'dashboard';
     }
-    availableModels = normalizeHermesModels(data, settings.model);
+
+    if (data) {
+      registryModels = normalizeHermesModels(data, settings.model);
+    } else {
+      const dashboardResult = await discoverModelsFromDashboard({
+        baseUrl: dashboardModelDiscoveryBaseUrl({
+          gatewayMode: settings.gatewayMode,
+          gatewayUrl: settings.gatewayUrl,
+        }),
+        refresh,
+        profile: settings.activeProfile,
+      });
+      if (dashboardResult.ok && dashboardResult.models.length) {
+        registryModels = normalizeHermesModels(dashboardResult.models, settings.model);
+        registrySource = 'dashboard';
+      } else {
+        const registryResult = await discoverModelsFromRegistry({ apiFetch, readJsonResponse, refresh });
+        if (registryResult.ok && registryResult.models.length) {
+          registryModels = normalizeHermesModels(registryResult.models, settings.model);
+          registrySource = 'registry';
+        } else {
+          const response = await apiFetch('/v1/models', { method: 'GET' });
+          data = await readJsonResponse(response);
+          if (!response.ok) throw new Error(data?.error?.message || data?.error || `Model list failed (${response.status})`);
+          registryModels = normalizeHermesModels(data, settings.model);
+          registrySource = 'v1';
+          if (!quiet && registryResult.error && registryResult.error !== 'status-404') {
+            setStatus('warn', 'Model registry unavailable', `Falling back to /v1/models (${registryResult.error}).`);
+          }
+        }
+      }
+    }
+
+    // If the gateway only exposes a single OpenAI-compatible row, keep a
+    // best-effort session-history fallback. The durable source is
+    // /api/model/options; sessions are only for older API-server gateways.
+    const shouldTrySessionFallback = shouldTrySessionModelFallback({
+      registryModels,
+      registrySource,
+      defaultModelId: DEFAULT_SETTINGS.model,
+    });
+    if (shouldTrySessionFallback) {
+      const sessionResult = await discoverModelsFromSessions({ apiFetch, readJsonResponse });
+      if (sessionResult.ok && sessionResult.models.length) {
+        const merged = mergeModelsWithRegistry({ registryModels, sessionModels: sessionResult.models });
+        if (merged.length > registryModels.length) {
+          registryModels = normalizeHermesModels(merged, settings.model);
+          registrySource = 'sessions';
+          if (!quiet) {
+            setStatus(
+              'ok',
+              'Hermes models synced',
+              `${registryModels.length} models available · ${sessionResult.models.length} discovered from session history`,
+            );
+          }
+        }
+      } else if (!sessionResult.ok && !quiet) {
+        setStatus('warn', 'Model discovery limited', `Gateway exposes only one /v1/models row and /api/sessions was unavailable (${sessionResult.error}).`);
+      }
+    }
+
+    availableModels = registryModels;
     renderModelOptions(availableModels);
     applySelectedModel(settings.model, { persist: false });
-    if (!quiet) setStatus('ok', 'Hermes models synced', `${availableModels.length} model${availableModels.length === 1 ? '' : 's'} available from local Hermes`);
+    if (!quiet) {
+      const sourceLabel = registrySource === 'registry'
+        ? 'from Hermes model registry'
+        : registrySource === 'dashboard'
+          ? 'from Hermes dashboard'
+          : registrySource === 'sessions'
+            ? 'from session history'
+            : 'from local Hermes';
+      setStatus('ok', 'Hermes models synced', `${availableModels.length} model${availableModels.length === 1 ? '' : 's'} available ${sourceLabel}`);
+    }
   } catch (error) {
     availableModels = normalizeHermesModels([], settings.model);
     renderModelOptions(availableModels);
     renderContextWindow();
     if (!quiet) setStatus('warn', 'Model sync failed', error?.message || String(error));
+  } finally {
+    if (trackRefresh) {
+      modelsRefreshing = false;
+      renderModelRefreshState();
+    }
   }
+}
+
+async function refreshModelsFromMenu() {
+  await loadModels({ refresh: true });
 }
 
 async function loadSkills({ quiet = false } = {}) {
@@ -964,12 +2452,48 @@ function replaceActiveSkillToken(command = '') {
 
 function renderSkillSuggestions() {
   if (!els.skillMenu) return;
-  const suggestions = skillSuggestionsForInput(els.input?.value || '', availableSkills);
-  els.skillMenu.innerHTML = '';
-  if (!suggestions.length) {
+  const value = els.input?.value || '';
+  const suggestions = skillSuggestionsForInput(value, availableSkills);
+
+  // If user types /, merge builtin commands with skill suggestions
+  let builtinSuggestions = [];
+  if (value.startsWith('/')) {
+    const needle = value.slice(1).toLowerCase();
+    builtinSuggestions = BUILTIN_COMMANDS.filter((c) => {
+      return !needle || c.name.startsWith(needle) || c.description.toLowerCase().includes(needle);
+    }).slice(0, 4);
+  }
+
+  if (!builtinSuggestions.length && !suggestions.length) {
     els.skillMenu.hidden = true;
     return;
   }
+
+  els.skillMenu.innerHTML = '';
+
+  // Render builtin commands first
+  for (const cmd of builtinSuggestions) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'skill-option builtin-cmd';
+    button.setAttribute('role', 'option');
+    button.dataset.command = `/${cmd.name}`;
+    const name = document.createElement('span');
+    name.className = 'skill-option-name';
+    name.textContent = `${cmd.icon} ${cmd.name}`;
+    const command = document.createElement('span');
+    command.className = 'skill-option-command';
+    command.textContent = `/${cmd.name}`;
+    button.append(name, command);
+    button.addEventListener('click', () => {
+      els.input.value = `/${cmd.name} `;
+      els.input.focus();
+      if (!cmd.requiresInput) els.composer.requestSubmit();
+    });
+    els.skillMenu.appendChild(button);
+  }
+
+  // Render gateway skill suggestions
   for (const skill of suggestions) {
     const button = document.createElement('button');
     button.type = 'button';
@@ -987,6 +2511,131 @@ function renderSkillSuggestions() {
     els.skillMenu.appendChild(button);
   }
   els.skillMenu.hidden = false;
+}
+
+/* ── Composer quick-command menu ── */
+function setQuickCommandMenuOpen(open) {
+  if (!els.quickMoreMenu) return;
+  els.quickMoreMenu.hidden = !open;
+  els.commandMenuButton?.setAttribute('aria-expanded', String(Boolean(open)));
+  if (!open) clearQuickCommandDetail();
+}
+
+function clearQuickCommandDetail() {
+  const detail = els.quickMoreMenu?.querySelector('[data-command-detail]');
+  if (detail) detail.hidden = true;
+  els.quickMoreMenu?.classList.remove('has-command-detail');
+}
+
+function showQuickCommandDetail(cmd) {
+  const detail = els.quickMoreMenu?.querySelector('[data-command-detail]');
+  if (!detail || !cmd) return;
+  detail.querySelector('[data-command-detail-token]').textContent = `/${cmd.name}`;
+  detail.querySelector('[data-command-detail-category]').textContent = cmd.category || 'Command';
+  detail.querySelector('[data-command-detail-description]').textContent = cmd.description;
+  detail.querySelector('[data-command-detail-hint]').textContent = cmd.promptHint || (cmd.requiresInput
+    ? 'Add instructions after the slash command before sending.'
+    : 'Runs immediately against the current browser context.');
+  detail.querySelector('[data-command-detail-footnote]').textContent = cmd.requiresInput
+    ? 'Click to insert, then add details.'
+    : 'Click or press Enter to run.';
+  detail.hidden = false;
+  els.quickMoreMenu?.classList.add('has-command-detail');
+}
+
+function applyQuickCommand(cmd) {
+  setQuickCommandMenuOpen(false);
+  els.input.value = `/${cmd.name} `;
+  els.input.focus();
+  if (!cmd.requiresInput) els.composer.requestSubmit();
+}
+
+function renderQuickMoreMenu(category = 'all') {
+  if (!els.quickMoreMenu) return;
+  const commands = category === 'all'
+    ? BUILTIN_COMMANDS
+    : BUILTIN_COMMANDS.filter((c) => c.category === category);
+  if (!commands.length) { setQuickCommandMenuOpen(false); return; }
+
+  els.quickMoreMenu.innerHTML = '';
+
+  const header = document.createElement('div');
+  header.className = 'quick-more-heading';
+  const headerLabel = document.createElement('span');
+  headerLabel.textContent = 'Commands';
+  const headerHint = document.createElement('small');
+  headerHint.textContent = 'Slash helpers';
+  header.append(headerLabel, headerHint);
+  els.quickMoreMenu.appendChild(header);
+
+  const detail = document.createElement('aside');
+  detail.id = 'quickCommandDetail';
+  detail.className = 'quick-command-detail';
+  detail.dataset.commandDetail = 'true';
+  detail.hidden = true;
+  detail.setAttribute('aria-live', 'polite');
+  detail.setAttribute('aria-label', 'Command details');
+
+  const detailTop = document.createElement('div');
+  detailTop.className = 'qmd-top';
+  const detailToken = document.createElement('span');
+  detailToken.className = 'qmd-token';
+  detailToken.dataset.commandDetailToken = 'true';
+  const detailCategory = document.createElement('span');
+  detailCategory.className = 'qmd-category';
+  detailCategory.dataset.commandDetailCategory = 'true';
+  detailTop.append(detailToken, detailCategory);
+
+  const detailDescription = document.createElement('strong');
+  detailDescription.className = 'qmd-description';
+  detailDescription.dataset.commandDetailDescription = 'true';
+
+  const detailHint = document.createElement('p');
+  detailHint.className = 'qmd-hint';
+  detailHint.dataset.commandDetailHint = 'true';
+
+  const detailFootnote = document.createElement('span');
+  detailFootnote.className = 'qmd-footnote';
+  detailFootnote.dataset.commandDetailFootnote = 'true';
+
+  detail.append(detailTop, detailDescription, detailHint, detailFootnote);
+  els.quickMoreMenu.appendChild(detail);
+
+  const list = document.createElement('div');
+  list.className = 'quick-command-list';
+  list.setAttribute('role', 'none');
+
+  for (const cmd of commands) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'quick-more-item';
+    item.dataset.command = cmd.name;
+    item.setAttribute('role', 'menuitem');
+    item.setAttribute('aria-describedby', 'quickCommandDetail');
+
+    const token = document.createElement('span');
+    token.className = 'qmi-token';
+    token.textContent = `/${cmd.name}`;
+
+    const copy = document.createElement('span');
+    copy.className = 'qmi-copy';
+    const description = document.createElement('span');
+    description.className = 'qmi-description';
+    description.textContent = cmd.description;
+    const categoryTag = document.createElement('span');
+    categoryTag.className = 'qmi-category';
+    categoryTag.textContent = cmd.category || '';
+    copy.append(description, categoryTag);
+
+    item.append(token, copy);
+    item.addEventListener('mouseenter', () => showQuickCommandDetail(cmd));
+    item.addEventListener('focus', () => showQuickCommandDetail(cmd));
+    item.addEventListener('click', () => applyQuickCommand(cmd));
+    list.appendChild(item);
+  }
+  els.quickMoreMenu.appendChild(list);
+  showQuickCommandDetail(commands[0]);
+  setQuickCommandMenuOpen(true);
 }
 
 function renderProfiles() {
@@ -1013,9 +2662,12 @@ function renderProfiles() {
 }
 
 async function loadProfiles({ quiet = false } = {}) {
-  if (!settings.apiKey) {
+  if (!settings.apiKey || gatewayCapabilities.profiles === false) {
     availableProfiles = [];
     renderProfiles();
+    if (!quiet && settings.apiKey && gatewayCapabilities.profiles === false) {
+      setStatus('warn', 'Profile API unavailable', 'Using the currently running Hermes gateway profile.');
+    }
     return;
   }
   try {
@@ -1053,6 +2705,135 @@ async function applySelectedProfile(profileName = '') {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Agent picker — multi-gateway discovery (v0.1.4)
+//
+// Hermes installs can expose multiple API gateways on adjacent ports, either on
+// localhost or a private remote host (for example a Tailscale hostname). The
+// picker probes /health without Authorization first, then only uses the token
+// after the endpoint identifies itself as Hermes.
+// ---------------------------------------------------------------------------
+
+let discoveredAgents = [];
+
+function getAgentPorts() {
+  const stored = settings.agentPorts;
+  if (Array.isArray(stored) && stored.length) return stored;
+  return [...DEFAULT_AGENT_PORTS];
+}
+
+async function persistAgentDiscoverySettings({ ports = getAgentPorts(), host = settings.agentDiscoveryHost, scheme = settings.agentDiscoveryScheme } = {}) {
+  settings = {
+    ...settings,
+    agentPorts: ports,
+    agentDiscoveryHost: normalizeAgentDiscoveryHost(host || DEFAULT_SETTINGS.agentDiscoveryHost),
+    agentDiscoveryScheme: normalizeAgentDiscoveryScheme(scheme || DEFAULT_SETTINGS.agentDiscoveryScheme),
+  };
+  await chrome.storage.local.set({ hermesBrowserSettings: settings });
+  syncSettingsForm();
+}
+
+function renderAgentList(agents = discoveredAgents) {
+  if (!els.agentList) return;
+  els.agentList.innerHTML = '';
+  if (!agents.length) {
+    const empty = document.createElement('p');
+    empty.className = 'hint';
+    empty.textContent = 'No agents scanned yet. Click "Scan agents".';
+    els.agentList.appendChild(empty);
+    return;
+  }
+  const currentUrl = normalizeGatewayUrl(settings.gatewayUrl);
+  for (const agent of agents) {
+    const card = document.createElement('div');
+    card.className = 'agent-card';
+    card.setAttribute('role', 'listitem');
+    if (normalizeGatewayUrl(agent.url) === currentUrl) {
+      card.classList.add('agent-card-active');
+    }
+    const name = document.createElement('strong');
+    name.className = 'agent-card-name';
+    name.textContent = agent.name || `port ${agent.port}`;
+    const meta = document.createElement('span');
+    meta.className = 'agent-card-meta';
+    if (agent.ok) {
+      const bits = [`port ${agent.port}`];
+      if (agent.version) bits.push(agent.version);
+      if (agent.model && agent.model !== 'hermes-agent') bits.push(agent.model);
+      meta.textContent = bits.join(' · ');
+    } else {
+      meta.textContent = agent.error ? `port ${agent.port} · ${agent.error}` : `port ${agent.port} · offline`;
+    }
+    const status = document.createElement('span');
+    status.className = `agent-card-status ${agent.ok ? 'agent-card-status-ok' : 'agent-card-status-off'}`;
+    status.textContent = agent.ok ? 'online' : 'offline';
+    card.append(name, meta, status);
+    if (agent.ok && normalizeGatewayUrl(agent.url) !== currentUrl) {
+      const switchButton = document.createElement('button');
+      switchButton.type = 'button';
+      switchButton.className = 'secondary';
+      switchButton.textContent = 'Switch to this agent';
+      switchButton.addEventListener('click', () => switchAgentGateway(agent));
+      card.appendChild(switchButton);
+    }
+    els.agentList.appendChild(card);
+  }
+}
+
+async function loadAgents({ quiet = false } = {}) {
+  if (!els.agentList) return;
+  const ports = getAgentPorts();
+  if (!ports.length) {
+    els.agentList.innerHTML = '<p class="hint">No agent ports configured. Set ports in the field below.</p>';
+    return;
+  }
+  let host;
+  let scheme;
+  try {
+    host = normalizeAgentDiscoveryHost(els.agentHostInput?.value || settings.agentDiscoveryHost || DEFAULT_SETTINGS.agentDiscoveryHost);
+    scheme = normalizeAgentDiscoveryScheme(els.agentSchemeInput?.value || settings.agentDiscoveryScheme || DEFAULT_SETTINGS.agentDiscoveryScheme);
+    await persistAgentDiscoverySettings({ ports, host, scheme });
+  } catch (error) {
+    if (els.agentPickerStatus) els.agentPickerStatus.textContent = error?.message || String(error);
+    setStatus('warn', 'Agent host invalid', error?.message || String(error));
+    return;
+  }
+  if (els.agentPickerStatus) els.agentPickerStatus.textContent = `Scanning ${scheme}://${host} across ${ports.length} port${ports.length === 1 ? '' : 's'}...`;
+  const key = settings.apiKey || '';
+  discoveredAgents = await discoverLocalAgents({ ports, host, scheme, apiKey: key });
+  const healthy = activeAgents(discoveredAgents);
+  renderAgentList(discoveredAgents);
+  if (els.agentPickerStatus) {
+    if (healthy.length === 0) {
+      els.agentPickerStatus.textContent = `Scanned ${scheme}://${host} across ${ports.length} ports — no Hermes agents online.`;
+    } else if (healthy.length === 1) {
+      els.agentPickerStatus.textContent = `1 agent online at ${scheme}://${host}:${healthy[0].port}.`;
+    } else {
+      els.agentPickerStatus.textContent = `${healthy.length} agents online on ${scheme}://${host} across ${ports.length} ports scanned.`;
+    }
+  }
+  if (!quiet) setStatus('ok', 'Agents scanned', `${healthy.length} of ${ports.length} ${scheme}://${host} ports responding as Hermes`);
+}
+
+async function switchAgentGateway(agent) {
+  if (!agent || !agent.url) return;
+  const nextUrl = agent.url;
+  if (normalizeGatewayUrl(nextUrl) === normalizeGatewayUrl(settings.gatewayUrl)) {
+    setStatus('ok', 'Already connected', `${agent.name} is already the active gateway.`);
+    return;
+  }
+  settings = { ...settings, gatewayMode: 'local-api', gatewayUrl: nextUrl };
+  await chrome.storage.local.set({ hermesBrowserSettings: settings });
+  setStatus('ok', 'Switched gateway', `Reconnecting to ${agent.name} (${nextUrl})...`);
+  // Re-run the full connect flow against the new gateway.
+  try {
+    await testConnection();
+    await loadAgents({ quiet: true });
+  } catch (error) {
+    setStatus('warn', 'Switch partially failed', error?.message || String(error));
+  }
+}
+
 function renderEmptyState() {
   if (messages.length) return;
   const setupCopy = settings.apiKey
@@ -1085,8 +2866,7 @@ function renderSessionMenu(query = els.sessionSearchInput?.value || '') {
   }
 
   for (const group of groups) {
-    const containsSelected = group.sessions.some((session) => session.selected);
-    if ((containsSelected || groups.length === 1) && !openSessionGroups.has(group.label)) openSessionGroups.add(group.label);
+    if (shouldAutoOpenSessionGroup(group, groups, closedSessionGroups)) openSessionGroups.add(group.label);
     const isOpen = searching || openSessionGroups.has(group.label);
 
     const title = document.createElement('button');
@@ -1095,8 +2875,13 @@ function renderSessionMenu(query = els.sessionSearchInput?.value || '') {
     title.setAttribute('aria-expanded', String(isOpen));
     title.innerHTML = `<span>${isOpen ? '▾' : '▸'} ${group.label}</span><strong>${group.sessions.length}</strong>`;
     title.addEventListener('click', () => {
-      if (openSessionGroups.has(group.label)) openSessionGroups.delete(group.label);
-      else openSessionGroups.add(group.label);
+      if (openSessionGroups.has(group.label)) {
+        openSessionGroups.delete(group.label);
+        closedSessionGroups.add(group.label);
+      } else {
+        openSessionGroups.add(group.label);
+        closedSessionGroups.delete(group.label);
+      }
       renderSessionMenu(els.sessionSearchInput.value);
     });
     els.sessionMenuList.appendChild(title);
@@ -1143,12 +2928,33 @@ async function loadAllHermesSessions() {
     const hasMore = Boolean(payload.has_more ?? payload.hasMore ?? payload.pagination?.hasMore);
     const total = Number(payload.total || payload.pagination?.total || 0);
     offset += rows.length;
-    if (!rows.length || (!hasMore && (!total || offset >= total)) || rows.length < limit) break;
+    if (shouldStopSessionPaging({ rowCount: rows.length, offset, total, hasMore })) break;
   }
   return { data: merged };
 }
 
 async function loadSessions({ quiet = false } = {}) {
+  if (isRemoteWsMode()) {
+    // Remote reads go over the WS; only possible once a socket is open.
+    if (remoteWsConnection?.client?.readyState !== 1) {
+      availableSessions = [];
+      updateSessionLabel();
+      renderSessionMenu();
+      return;
+    }
+    try {
+      const result = await remoteWsConnection.client.request(WS_METHODS.sessionList, { limit: 200 });
+      availableSessions = normalizeHermesSessions(result);
+      updateSessionLabel();
+      renderSessionMenu();
+      if (!quiet) setStatus('ok', 'Hermes sessions synced', `${availableSessions.length} sessions available`);
+    } catch (error) {
+      updateSessionLabel();
+      renderSessionMenu();
+      if (!quiet) setStatus('warn', 'Session sync failed', error?.message || String(error));
+    }
+    return;
+  }
   if (!settings.apiKey) {
     availableSessions = [];
     updateSessionLabel();
@@ -1165,6 +2971,70 @@ async function loadSessions({ quiet = false } = {}) {
     updateSessionLabel();
     renderSessionMenu();
     if (!quiet) setStatus('warn', 'Session sync failed', error?.message || String(error));
+  }
+}
+
+async function renameHermesSessionTitle(sessionId, title, { quiet = false } = {}) {
+  const nextTitle = String(title || '').trim();
+  if (!sessionId || !nextTitle) return false;
+  if (isRemoteWsMode()) {
+    // Dashboard WS currently exposes create/resume/list/history but not rename.
+    availableSessions = availableSessions.map((session) => (session.id === sessionId ? { ...session, title: nextTitle } : session));
+    settings = { ...settings, sessionTitle: nextTitle };
+    await chrome.storage.local.set({ hermesBrowserSettings: settings });
+    updateSessionLabel();
+    renderSessionMenu();
+    if (!quiet) setStatus('warn', 'Session title saved locally', 'Remote dashboard rename RPC is not available yet.');
+    return false;
+  }
+  if (!settings.apiKey) return false;
+  const response = await apiFetch(`/api/sessions/${encodeSessionId(sessionId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ title: nextTitle }),
+  });
+  const payload = await readJsonResponse(response);
+  if (!response.ok) throw new Error(payload?.error?.message || payload?.error || `Session rename failed (${response.status})`);
+  const updated = normalizeHermesSessions({ data: [payload.session || payload] })[0] || { id: sessionId, title: nextTitle, source: settings.sessionSource };
+  availableSessions = normalizeHermesSessions({ data: [updated, ...availableSessions.filter((session) => session.id !== sessionId)] });
+  settings = { ...settings, sessionTitle: updated.title || nextTitle };
+  await chrome.storage.local.set({ hermesBrowserSettings: settings });
+  updateSessionLabel();
+  renderSessionMenu();
+  if (!quiet) setStatus('ok', 'Session title updated', settings.sessionTitle);
+  return true;
+}
+
+async function maybeRenameCurrentSessionTitle(previousSettings = {}, nextTitle = settings.sessionTitle) {
+  const cleanTitle = String(nextTitle || '').trim() || DEFAULT_SETTINGS.sessionTitle;
+  const sessionId = settings.sessionId || previousSettings.sessionId;
+  const current = availableSessions.find((session) => session.id === sessionId);
+  const previousTitle = String(current?.title || previousSettings.sessionTitle || '').trim();
+  if (!sessionId || !cleanTitle || cleanTitle === previousTitle) return false;
+  try {
+    return await renameHermesSessionTitle(sessionId, cleanTitle);
+  } catch (error) {
+    setStatus('warn', 'Could not rename session', error?.message || String(error));
+    return false;
+  }
+}
+
+function autoTitleForCurrentTurn(userText = '') {
+  if (settings.autoNameSessions === false || !String(userText || '').trim()) return '';
+  if (messages.some((message) => message.role === 'user' && String(message.content || '').trim())) return '';
+  const current = availableSessions.find((session) => session.id === settings.sessionId);
+  const currentTitle = current?.title || settings.sessionTitle || DEFAULT_SETTINGS.sessionTitle;
+  if (!isDefaultBrowserSessionTitle(currentTitle)) return '';
+  return autoSessionTitleFromText(userText);
+}
+
+async function maybeAutoNameCurrentSession(title = '') {
+  const cleanTitle = String(title || '').trim();
+  if (!cleanTitle) return false;
+  try {
+    return await renameHermesSessionTitle(settings.sessionId, cleanTitle, { quiet: true });
+  } catch (error) {
+    setStatus('warn', 'Auto-name skipped', error?.message || String(error));
+    return false;
   }
 }
 
@@ -1185,6 +3055,29 @@ function makeBrowserSessionTitle(date = new Date()) {
 }
 
 async function createHermesBrowserSession({ title = makeBrowserSessionTitle(), focus = true } = {}) {
+  if (isRemoteWsMode()) {
+    const connection = await ensureRemoteWsClient();
+    const result = await connection.client.request(WS_METHODS.sessionCreate, {
+      title,
+      reasoning_effort: normalizeReasoningEffort(settings.reasoningEffort),
+      fast: Boolean(settings.fastMode),
+    });
+    const id = result?.session_id;
+    if (!id) throw new Error('Dashboard did not return a session id.');
+    connection.wsSessionId = id;
+    const session = normalizeHermesSessions({ sessions: [{ id, title, source: settings.sessionSource || DEFAULT_SETTINGS.sessionSource }] })[0]
+      || { id, title, source: settings.sessionSource };
+    availableSessions = normalizeHermesSessions({ sessions: [session, ...availableSessions.filter((item) => item.id !== id)] });
+    settings = { ...settings, sessionId: id, sessionTitle: session.title || title };
+    messages = [];
+    await chrome.storage.local.set({ hermesBrowserSettings: settings, [activeMessagesStorageKey()]: [] });
+    await saveSessionBindingForActiveScope(session);
+    renderMessagesFromStorage();
+    updateSessionLabel();
+    renderSessionMenu();
+    if (focus) els.input.focus();
+    return session;
+  }
   const sessionId = makeBrowserSessionId();
   const response = await apiFetch('/api/sessions', {
     method: 'POST',
@@ -1192,7 +3085,8 @@ async function createHermesBrowserSession({ title = makeBrowserSessionTitle(), f
       id: sessionId,
       title,
       source: settings.sessionSource || DEFAULT_SETTINGS.sessionSource,
-      model: settings.model,
+      model: currentModelRequestId(),
+      provider: currentModelProviderSlug() || undefined,
       system_prompt: HERMES_BROWSER_SYSTEM_PROMPT,
     }),
   });
@@ -1203,7 +3097,8 @@ async function createHermesBrowserSession({ title = makeBrowserSessionTitle(), f
   settings = { ...settings, sessionId: session.id, sessionTitle: session.title || title };
   sessionRoutesAvailable = true;
   messages = [];
-  await chrome.storage.local.set({ hermesBrowserSettings: settings, hermesBrowserMessages: [] });
+  await chrome.storage.local.set({ hermesBrowserSettings: settings, [activeMessagesStorageKey()]: [] });
+  await saveSessionBindingForActiveScope(session);
   renderMessagesFromStorage();
   updateSessionLabel();
   renderSessionMenu();
@@ -1212,11 +3107,22 @@ async function createHermesBrowserSession({ title = makeBrowserSessionTitle(), f
 }
 
 async function openHermesSession(session) {
-  settings = { ...settings, sessionId: session.id, sessionTitle: session.title || session.id };
-  sessionRoutesAvailable = true;
   els.sessionMenu.hidden = true;
   els.sessionMenuButton.setAttribute('aria-expanded', 'false');
+  if (isRemoteWsMode()) {
+    try {
+      const connection = await ensureRemoteWsClient();
+      await connection.client.request(WS_METHODS.sessionResume, { session_id: session.id });
+      connection.wsSessionId = session.id;
+    } catch (error) {
+      setStatus('error', 'Could not open session', error?.message || String(error));
+      return;
+    }
+  }
+  settings = { ...settings, sessionId: session.id, sessionTitle: session.title || session.id };
+  sessionRoutesAvailable = true;
   await chrome.storage.local.set({ hermesBrowserSettings: settings });
+  await saveSessionBindingForActiveScope(session);
   updateSessionLabel();
   renderSessionMenu();
   await loadSessionMessages(session.id);
@@ -1224,6 +3130,23 @@ async function openHermesSession(session) {
 }
 
 async function loadSessionMessages(sessionId = settings.sessionId) {
+  if (isRemoteWsMode()) {
+    if (remoteWsConnection?.client?.readyState !== 1) return;
+    try {
+      const result = await remoteWsConnection.client.request(WS_METHODS.sessionHistory, { session_id: sessionId });
+      const rows = Array.isArray(result?.messages) ? result.messages : [];
+      messages = rows
+        .filter((message) => ['user', 'assistant', 'system'].includes(message.role))
+        .map((message) => ({ role: message.role, content: coerceWsMessageContent(message.content), ts: Number(message.timestamp || message.ts || Date.now()) }))
+        .filter((message) => message.content)
+        .slice(-settings.maxLocalMessages);
+      await chrome.storage.local.set({ [activeMessagesStorageKey()]: messages });
+      renderMessagesFromStorage();
+    } catch (error) {
+      addMessage('system', `Could not load session messages: ${error?.message || String(error)}`);
+    }
+    return;
+  }
   if (!settings.apiKey) return;
   try {
     const response = await apiFetch(`/api/sessions/${encodeSessionId(sessionId)}/messages`, { method: 'GET' });
@@ -1234,7 +3157,7 @@ async function loadSessionMessages(sessionId = settings.sessionId) {
       .filter((message) => ['user', 'assistant', 'system'].includes(message.role) && message.content)
       .map((message) => ({ role: message.role, content: String(message.content), ts: Number(message.timestamp || Date.now()) }))
       .slice(-settings.maxLocalMessages);
-    await chrome.storage.local.set({ hermesBrowserMessages: messages });
+    await chrome.storage.local.set({ [activeMessagesStorageKey()]: messages });
     renderMessagesFromStorage();
   } catch (error) {
     addMessage('system', `Could not load session messages: ${error?.message || String(error)}`);
@@ -1276,7 +3199,23 @@ async function ensureDefaultBrowserSession({ focus = false } = {}) {
   await createHermesBrowserSession({ title: makeBrowserSessionTitle(), focus });
 }
 
+const THINKING_PLACEHOLDER = 'Thinking...';
+
+function renderThinkingIndicator(element) {
+  element.innerHTML = `
+    <span class="thinking-indicator" role="status" aria-live="polite" aria-label="Hermes is thinking">
+      <span class="thinking-glyph" aria-hidden="true"></span>
+      <span class="thinking-word">Thinking</span>
+      <span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+    </span>
+  `;
+}
+
 function renderMessageContentElement(element, content = '') {
+  if (String(content || '').trim() === THINKING_PLACEHOLDER) {
+    renderThinkingIndicator(element);
+    return;
+  }
   element.innerHTML = renderMarkdown(content || '');
 }
 
@@ -1298,6 +3237,24 @@ function addMessage(role, content, { persist = true } = {}) {
   return { node, record };
 }
 
+function appendContextReceipt(messageNode, receipt = { title: 'What Hermes saw', items: [] }) {
+  if (!messageNode || !receipt?.items?.length) return;
+  const details = document.createElement('details');
+  details.className = 'context-receipt';
+  const summary = document.createElement('summary');
+  summary.textContent = receipt.title || 'What Hermes saw';
+  const list = document.createElement('dl');
+  for (const item of receipt.items) {
+    const term = document.createElement('dt');
+    term.textContent = item.label;
+    const value = document.createElement('dd');
+    value.textContent = item.value;
+    list.append(term, value);
+  }
+  details.append(summary, list);
+  messageNode.appendChild(details);
+}
+
 function setMessageContent(node, content) {
   renderMessageContentElement(node.querySelector('.message-content'), content || '');
   requestAnimationFrame(() => {
@@ -1305,25 +3262,61 @@ function setMessageContent(node, content) {
   });
 }
 
+function createStreamingMessageUpdater(node) {
+  let pending = '';
+  let frame = 0;
+  const flush = (content = pending) => {
+    pending = content || '';
+    if (frame) {
+      cancelAnimationFrame(frame);
+      frame = 0;
+    }
+    setMessageContent(node, pending);
+  };
+  const update = (content = '') => {
+    pending = content || '';
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      setMessageContent(node, pending || THINKING_PLACEHOLDER);
+    });
+  };
+  return { update, flush };
+}
+
 async function trimAndSaveMessages() {
   const max = Number(settings.maxLocalMessages || DEFAULT_SETTINGS.maxLocalMessages);
   if (messages.length > max) messages = messages.slice(-max);
-  await chrome.storage.local.set({ hermesBrowserMessages: messages });
+  await saveMessagesForActiveScope();
 }
 
 async function loadSettings() {
-  const stored = await chrome.storage.local.get(['hermesBrowserSettings', 'hermesBrowserMessages']);
-  settings = { ...DEFAULT_SETTINGS, ...(stored.hermesBrowserSettings || {}) };
+  loadContextScopeForInstance();
+  const messageKey = activeMessagesStorageKey();
+  const stored = await chrome.storage.local.get(['hermesBrowserSettings', messageKey]);
+  const storedSettings = stored.hermesBrowserSettings || {};
+  const migrateDesktopOptionDefaults = !storedSettings.modelOptionsVersion && storedSettings.reasoningEffort === 'medium';
+  settings = { ...DEFAULT_SETTINGS, ...storedSettings };
   settings = {
     ...settings,
     thinkingEnabled: settings.thinkingEnabled !== false,
+    gatewayMode: normalizeGatewayMode(settings.gatewayMode),
+    gatewayUrl: normalizeGatewayUrl(settings.gatewayUrl),
     fastMode: Boolean(settings.fastMode),
-    reasoningEffort: normalizeReasoningEffort(settings.reasoningEffort),
+    reasoningEffort: migrateDesktopOptionDefaults ? DEFAULT_SETTINGS.reasoningEffort : normalizeReasoningEffort(settings.reasoningEffort),
+    modelOptionsVersion: DEFAULT_SETTINGS.modelOptionsVersion,
+    agentDiscoveryHost: normalizeAgentDiscoveryHost(settings.agentDiscoveryHost || DEFAULT_SETTINGS.agentDiscoveryHost),
+    agentDiscoveryScheme: normalizeAgentDiscoveryScheme(settings.agentDiscoveryScheme || DEFAULT_SETTINGS.agentDiscoveryScheme),
+    autoNameSessions: settings.autoNameSessions !== false,
     colorMode: normalizeColorMode(settings.colorMode),
     appearanceTheme: normalizeAppearanceTheme(settings.appearanceTheme),
+    panelResidencyMode: normalizePanelResidencyMode(settings.panelResidencyMode),
   };
   applyAppearanceSettings();
-  messages = Array.isArray(stored.hermesBrowserMessages) ? stored.hermesBrowserMessages : [];
+  if (migrateDesktopOptionDefaults) {
+    await chrome.storage.local.set({ hermesBrowserSettings: settings });
+  }
+  messages = Array.isArray(stored[messageKey]) ? stored[messageKey] : [];
   syncSettingsForm();
   renderMessagesFromStorage();
 }
@@ -1341,7 +3334,10 @@ function syncSettingsForm() {
   renderAppearanceControls();
   renderProfiles();
   renderModelOptions(availableModels);
+  if (els.gatewayModeInput) els.gatewayModeInput.value = settings.gatewayMode || DEFAULT_SETTINGS.gatewayMode;
   els.gatewayUrlInput.value = settings.gatewayUrl;
+  renderGatewayHelp();
+  renderGatewayModeCards();
   els.apiKeyInput.value = settings.apiKey || '';
   els.sessionIdInput.value = settings.sessionId;
   els.sessionTitleInput.value = settings.sessionTitle;
@@ -1349,15 +3345,38 @@ function syncSettingsForm() {
   els.includeTabsInput.checked = Boolean(settings.includeTabs);
   els.includePageTextInput.checked = Boolean(settings.includePageText);
   els.includeSelectedTextInput.checked = Boolean(settings.includeSelectedText);
+  for (const input of els.panelResidencyInputs || []) {
+    input.checked = input.value === normalizePanelResidencyMode(settings.panelResidencyMode);
+  }
+  if (els.autoNameSessionsInput) els.autoNameSessionsInput.checked = settings.autoNameSessions !== false;
+  if (els.agentHostInput) els.agentHostInput.value = settings.agentDiscoveryHost || DEFAULT_SETTINGS.agentDiscoveryHost;
+  if (els.agentSchemeInput) els.agentSchemeInput.value = normalizeAgentDiscoveryScheme(settings.agentDiscoveryScheme || DEFAULT_SETTINGS.agentDiscoveryScheme);
+  if (els.agentPortsInput) els.agentPortsInput.value = getAgentPorts().join(',');
   els.transcriptProviderInput.value = settings.transcriptProvider || DEFAULT_SETTINGS.transcriptProvider;
+  renderCompatibilityPanel();
+  renderConnectionSecurity();
 }
 
 async function saveSettingsFromForm() {
+  const previousSettings = { ...settings };
   const selected = availableModels.find((model) => model.id === settings.model);
+  const apiKey = els.apiKeyInput.value.trim();
+  const previousApiKey = String(previousSettings.apiKey || '');
+  const tokenSource = apiKey ? (apiKey === previousApiKey ? (previousSettings.tokenSource || settings.tokenSource || 'manual') : 'manual') : '';
+  // The UI only picks Local vs Remote; for Remote the transport is inferred
+  // from the key (present = API server, blank = dashboard WebSocket).
+  const remote = gatewayLocationOf(els.gatewayModeInput?.value || settings.gatewayMode) === 'remote';
+  const gatewayMode = remote ? remoteGatewayModeForKey(apiKey) : 'local-api';
+  const rawGatewayUrl = els.gatewayUrlInput.value.trim();
+  // In remote mode, don't coerce an empty field to the loopback default — that
+  // would persist a misleading remote+localhost config. Leave it empty.
+  const gatewayUrl = rawGatewayUrl ? normalizeGatewayUrl(rawGatewayUrl) : (remote ? '' : normalizeGatewayUrl(''));
   settings = {
     ...settings,
-    gatewayUrl: normalizeGatewayUrl(els.gatewayUrlInput.value),
-    apiKey: els.apiKeyInput.value.trim(),
+    gatewayMode,
+    gatewayUrl,
+    apiKey,
+    tokenSource,
     model: settings.model || DEFAULT_SETTINGS.model,
     modelContextTokens: selected?.contextTokens || settings.modelContextTokens || 0,
     sessionId: els.sessionIdInput.value.trim() || DEFAULT_SETTINGS.sessionId,
@@ -1367,14 +3386,31 @@ async function saveSettingsFromForm() {
     includeTabs: els.includeTabsInput.checked,
     includePageText: els.includePageTextInput.checked,
     includeSelectedText: els.includeSelectedTextInput.checked,
+    panelResidencyMode: normalizePanelResidencyMode(els.panelResidencyInputs?.find((input) => input.checked)?.value || settings.panelResidencyMode),
+    autoNameSessions: els.autoNameSessionsInput ? els.autoNameSessionsInput.checked : settings.autoNameSessions !== false,
+    agentDiscoveryHost: normalizeAgentDiscoveryHost(els.agentHostInput?.value || settings.agentDiscoveryHost || DEFAULT_SETTINGS.agentDiscoveryHost),
+    agentDiscoveryScheme: normalizeAgentDiscoveryScheme(els.agentSchemeInput?.value || settings.agentDiscoveryScheme || DEFAULT_SETTINGS.agentDiscoveryScheme),
+    agentPorts: parseAgentPortsInput(els.agentPortsInput?.value || '').length ? parseAgentPortsInput(els.agentPortsInput?.value || '') : getAgentPorts(),
     transcriptProvider: els.transcriptProviderInput.value.trim() || DEFAULT_SETTINGS.transcriptProvider,
     colorMode: normalizeColorMode(settings.colorMode),
     appearanceTheme: normalizeAppearanceTheme(settings.appearanceTheme),
   };
   applyAppearanceSettings();
   await chrome.storage.local.set({ hermesBrowserSettings: settings });
+  await maybeRenameCurrentSessionTitle(previousSettings, settings.sessionTitle);
   syncSettingsForm();
   updateConnectionPrompt();
+}
+
+async function clearStoredToken() {
+  settings = { ...settings, apiKey: '', tokenSource: '', lastConnectionTestedAt: 0 };
+  await chrome.storage.local.set({ hermesBrowserSettings: settings });
+  if (els.apiKeyInput) els.apiKeyInput.value = '';
+  sessionRoutesAvailable = null;
+  markConnectionProbe('unconfigured', 'Token cleared by user.');
+  setGatewayCapabilities(normalizeGatewayCapabilities(null, { healthOk: false, hasApiKey: false, warning: 'Token cleared; reconnect to refresh capabilities.' }));
+  syncSettingsForm();
+  setStatus('warn', 'Hermes token cleared', 'Paste a Gateway API key or reconnect when you are ready.');
 }
 
 async function activeTab() {
@@ -1385,6 +3421,18 @@ async function activeTab() {
 async function currentWindowTabs() {
   const tabs = await chrome.tabs.query({ currentWindow: true });
   return tabs.map(safeTab);
+}
+
+async function tabsForCurrentScope() {
+  const tabs = await currentWindowTabs();
+  if (contextScope.mode !== CONTEXT_SCOPE_MODES.PINNED_TAB || contextScope.pinnedTabId === null) return tabs;
+  if (tabs.some((tab) => Number(tab.id) === Number(contextScope.pinnedTabId))) return tabs;
+  try {
+    const pinned = await chrome.tabs.get(Number(contextScope.pinnedTabId));
+    return [safeTab(pinned), ...tabs.filter((tab) => Number(tab.id) !== Number(contextScope.pinnedTabId))];
+  } catch {
+    return tabs;
+  }
 }
 
 async function ensureContentScript(tabId) {
@@ -1447,11 +3495,20 @@ function collectPageContextFallback(options = {}) {
     return `${text.slice(0, limit)}\n\n[truncated ${text.length - limit} chars]`;
   }
   function redact(value) {
+    // Mirror of redactSensitiveText in lib/common.mjs. Kept inline because the
+    // content script cannot import the module; the canonical version and tests
+    // live in lib/common.mjs and prompt-build re-redacts the same text.
     return String(value || '')
+      .replace(/-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/g, '[REDACTED_PRIVATE_KEY]')
       .replace(/\bBearer\s+[^\s'"`;&]+/gi, 'Bearer [REDACTED_BEARER]')
-      .replace(new RegExp('\\bsk-[A-Za-z0-9_\\-]{12,}\\b', 'g'), '[REDACTED_SECRET]')
+      .replace(new RegExp('\\bsk-[A-Za-z0-9_-]{12,}\\b', 'g'), '[REDACTED_SECRET]')
+      .replace(/\b[sr]k_(?:live|test)_[0-9A-Za-z]{16,}\b/g, '[REDACTED_SECRET]')
+      .replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, '[REDACTED_SECRET]')
+      .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})\b/g, '[REDACTED_SECRET]')
+      .replace(/\bAIza[0-9A-Za-z_-]{35}\b/g, '[REDACTED_SECRET]')
+      .replace(/\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, '[REDACTED_SECRET]')
       .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '[REDACTED_JWT]')
-      .replace(/\b(api[_-]?key|access[_-]?token|auth[_-]?token|password|passwd|secret|private[_-]?key)\b\s*[:=]\s*([^\s'"`;&]+)/gi, (_match, key) => `${key}=[REDACTED_SECRET]`);
+      .replace(/\b(api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|session[_-]?token|client[_-]?secret|aws[_-]?secret[_-]?access[_-]?key|secret[_-]?access[_-]?key|password|passwd|secret|private[_-]?key)\b["'`]?\s*[:=]\s*["'`]?([^\s'"`;&]+)/gi, (_match, key) => `${key}=[REDACTED_SECRET]`);
   }
   function pageMeta() {
     const description = document.querySelector('meta[name="description"], meta[property="og:description"]')?.content || '';
@@ -1579,13 +3636,45 @@ async function getYoutubeTranscriptForTab(tab) {
 }
 
 async function refreshContext() {
-  const [tab, tabs] = await Promise.all([activeTab(), currentWindowTabs()]);
-  const pageContext = tab ? await getPageContext(tab) : null;
+  if (contextScope.mode === CONTEXT_SCOPE_MODES.CHAT_ONLY) {
+    currentContext = { activeTab: null, tabs: [], selectedTabs: [], pageContext: null, contextScope };
+    selectedTabs = [];
+    setStatus('ok', 'Chat only', 'No browser context will be read or attached.');
+    renderContextScopeControls();
+    renderContextWindow();
+    return currentContext;
+  }
+
+  const [active, tabs] = await Promise.all([activeTab(), tabsForCurrentScope()]);
+  const tab = resolveContextTargetTab({ activeTab: active, tabs, scope: contextScope });
+  if (contextScope.mode === CONTEXT_SCOPE_MODES.PINNED_TAB && tab) {
+    const nextScope = contextScopeFromTab(tab, contextScope);
+    if (JSON.stringify(nextScope) !== JSON.stringify(contextScope)) {
+      contextScope = nextScope;
+      saveContextScopeForInstance();
+    }
+  }
+  const pinnedMissing = contextScope.mode === CONTEXT_SCOPE_MODES.PINNED_TAB && !tab;
+  const pageContext = tab
+    ? await getPageContext(tab)
+    : pinnedMissing
+      ? { ok: false, restricted: true, reason: 'Pinned tab is closed or no longer available.', text: '', selectedText: '', meta: {} }
+      : null;
   const youtubeTranscript = tab ? await getYoutubeTranscriptForTab(tab) : null;
   if (pageContext && youtubeTranscript) pageContext.youtubeTranscript = youtubeTranscript;
-  currentContext = { activeTab: tab, tabs, pageContext };
+  syncSelectedTabsFromContextScope(tabs);
+  const promptTabs = filterPromptTabs(tabs, contextScope);
+  currentContext = {
+    activeTab: tab,
+    tabs,
+    selectedTabs: Array.isArray(contextScope.selectedTabIds) ? promptTabs : tabs,
+    pageContext,
+    contextScope,
+  };
 
-  if (!tab) {
+  if (pinnedMissing) {
+    setStatus('warn', 'Pinned tab closed', 'Choose another tab or follow the active tab.');
+  } else if (!tab) {
     setStatus('warn', 'No active tab detected', 'Open a normal browser tab and try again.');
   } else if (pageContext?.restricted) {
     setStatus('warn', tab.title || 'Restricted page', `${tab.url} - context restricted`);
@@ -1594,8 +3683,36 @@ async function refreshContext() {
   } else {
     setStatus('warn', tab.title || 'Page context partial', pageContext?.error || tab.url || '');
   }
+  renderContextScopeControls();
   renderContextWindow();
   return currentContext;
+}
+
+function setRefreshButtonBusy(busy) {
+  if (!els.refreshButton) return;
+  els.refreshButton.classList.toggle('is-refreshing', Boolean(busy));
+  els.refreshButton.setAttribute('aria-busy', String(Boolean(busy)));
+  els.refreshButton.disabled = Boolean(busy);
+}
+
+function waitForRefreshButtonSpin(startedAt) {
+  const elapsed = performance.now() - startedAt;
+  const remaining = Math.max(0, REFRESH_BUTTON_MIN_BUSY_MS - elapsed);
+  return remaining ? new Promise((resolve) => setTimeout(resolve, remaining)) : Promise.resolve();
+}
+
+async function refreshContextWithSpin() {
+  if (contextRefreshingFromButton) return currentContext;
+  contextRefreshingFromButton = true;
+  const startedAt = performance.now();
+  setRefreshButtonBusy(true);
+  try {
+    return await refreshContext();
+  } finally {
+    await waitForRefreshButtonSpin(startedAt);
+    contextRefreshingFromButton = false;
+    setRefreshButtonBusy(false);
+  }
 }
 
 function authHeaders({ json = false } = {}) {
@@ -1617,8 +3734,63 @@ async function apiFetch(path, options = {}) {
   });
 }
 
+function stopConnectionProbeLoop() {
+  clearTimeout(connectionProbeTimer);
+  connectionProbeTimer = null;
+}
+
+function scheduleConnectionProbe(delayMs = CONNECTION_PROBE_INTERVAL_MS) {
+  stopConnectionProbeLoop();
+  connectionProbeTimer = setTimeout(() => {
+    probeGatewayLiveness({ quiet: true }).catch(() => {});
+  }, delayMs);
+}
+
+async function probeGatewayLiveness({ quiet = false } = {}) {
+  if (connectionProbeInFlight) return currentConnectionState();
+  const state = currentConnectionState();
+  if (state.state === 'unconfigured') {
+    stopConnectionProbeLoop();
+    updateConnectionPrompt();
+    return state;
+  }
+  if (isRemoteWsMode()) {
+    if (remoteWsConnection?.client?.readyState === 1) {
+      markConnectionProbe('connected', normalizeGatewayUrl(settings.gatewayUrl));
+      scheduleConnectionProbe();
+      return currentConnectionState();
+    }
+    markConnectionProbe(remoteWsConnection?.client?.readyState === 0 ? 'connecting' : 'unreachable', 'Remote dashboard socket is not open.');
+    scheduleConnectionProbe();
+    return currentConnectionState();
+  }
+  connectionProbeInFlight = true;
+  if (!quiet) markConnectionProbe('connecting', normalizeGatewayUrl(settings.gatewayUrl));
+  try {
+    const response = await apiFetch('/health', { method: 'GET', cache: 'no-store' });
+    if (!response.ok) throw new Error(`health returned ${response.status}`);
+    markConnectionProbe('connected', normalizeGatewayUrl(settings.gatewayUrl));
+  } catch (error) {
+    markConnectionProbe('unreachable', `${normalizeGatewayUrl(settings.gatewayUrl)} · ${error?.message || String(error)}`);
+  } finally {
+    connectionProbeInFlight = false;
+    scheduleConnectionProbe();
+  }
+  return currentConnectionState();
+}
+
+function markGatewayReachable(detail = normalizeGatewayUrl(settings.gatewayUrl)) {
+  markConnectionProbe('connected', detail);
+  scheduleConnectionProbe();
+}
+
+function markGatewayUnreachable(error) {
+  markConnectionProbe('unreachable', error?.message || String(error || 'Gateway disconnected'));
+  scheduleConnectionProbe();
+}
+
 async function ensureHermesSession() {
-  if (sessionRoutesAvailable === false) return false;
+  if (sessionRoutesAvailable === false || gatewayCapabilities.sessions === false || gatewayCapabilities.sessionChat === false) return false;
   const sessionPath = `/api/sessions/${encodeSessionId(settings.sessionId)}`;
   const getResponse = await apiFetch(sessionPath, { method: 'GET' });
   if (getResponse.ok) {
@@ -1636,7 +3808,8 @@ async function ensureHermesSession() {
       id: settings.sessionId,
       title: settings.sessionTitle,
       source: settings.sessionSource || DEFAULT_SETTINGS.sessionSource,
-      model: settings.model,
+      model: currentModelRequestId(),
+      provider: currentModelProviderSlug() || undefined,
       system_prompt: HERMES_BROWSER_SYSTEM_PROMPT,
     }),
   });
@@ -1695,12 +3868,6 @@ function textFromRunCompleted(data = {}) {
   return data.content ? String(data.content) : '';
 }
 
-function appendOpenAiChunkText(event, finalText) {
-  if (event.data === '[DONE]') return finalText;
-  const data = event.json || {};
-  const delta = data.choices?.[0]?.delta?.content || data.choices?.[0]?.message?.content || '';
-  return delta ? `${finalText}${delta}` : finalText;
-}
 
 async function readSseResponse(response, onDelta, onTool, { signal, onRun } = {}) {
   const reader = response.body.getReader();
@@ -1763,7 +3930,152 @@ function currentModelOptionsPayload() {
   return buildHermesModelOptions(settings);
 }
 
+function currentSelectedModel() {
+  return availableModels.find((model) => model.id === settings.model) || null;
+}
+
+function currentModelRequestId() {
+  const selected = currentSelectedModel();
+  return selected?.rawModelId || selected?.model || settings.model;
+}
+
+function currentModelProviderSlug() {
+  const selected = currentSelectedModel();
+  return selected?.provider || '';
+}
+
+async function ensureRemoteWsClient() {
+  const baseUrl = normalizeGatewayUrl(settings.gatewayUrl);
+  if (!isUsableRemoteGatewayUrl(baseUrl)) {
+    throw new Error('Set a remote https gateway URL in Settings before connecting.');
+  }
+  if (remoteWsConnection?.client && remoteWsConnection.client.readyState === 1 && remoteWsConnection.baseUrl === baseUrl) {
+    return remoteWsConnection;
+  }
+  try {
+    remoteWsConnection?.client?.close();
+  } catch {
+    /* ignore */
+  }
+  remoteWsConnection = null;
+
+  console.info('[Hermes] remote: minting ws-ticket via dashboard tab for', baseUrl);
+  const ticket = await mintWsTicket({ tabsApi: chrome.tabs, scriptingApi: chrome.scripting, baseUrl });
+  if (!ticket.ok) {
+    console.warn('[Hermes] remote: ws-ticket mint failed:', ticket.reason, ticket);
+    const error = new Error(ticketFailureHelp(ticket.reason, ticket.origin));
+    error.ticketReason = ticket.reason;
+    throw error;
+  }
+  const wsUrl = buildDashboardWsUrl(baseUrl, ticket.ticket);
+  console.info(
+    `[Hermes] remote: ticket ok (ttl=${ticket.ttlSeconds}s, ${String(ticket.ticket || '').length} chars); connecting`,
+    wsUrl.replace(/ticket=[^&]+/, `ticket=<${String(ticket.ticket || '').length} chars>`),
+  );
+  const client = createGatewayClient();
+  try {
+    await client.connect(wsUrl);
+  } catch (error) {
+    console.warn('[Hermes] remote: WebSocket connect failed:', error?.message || error);
+    throw error;
+  }
+  const connection = { client, baseUrl, wsSessionId: '' };
+  client.on('close', () => {
+    if (remoteWsConnection === connection) {
+      remoteWsConnection = null;
+      markGatewayUnreachable(new Error('Remote dashboard socket closed'));
+    }
+  });
+  remoteWsConnection = connection;
+  return connection;
+}
+
+async function ensureRemoteWsSession(connection) {
+  if (connection.wsSessionId) return connection.wsSessionId;
+  const result = await connection.client.request(WS_METHODS.sessionCreate, {
+    title: settings.sessionTitle,
+    reasoning_effort: normalizeReasoningEffort(settings.reasoningEffort),
+    fast: Boolean(settings.fastMode),
+  });
+  connection.wsSessionId = result?.session_id || '';
+  if (!connection.wsSessionId) throw new Error('Dashboard did not return a session id.');
+  // Reflect the dashboard-assigned id so the session menu/label track the live
+  // remote session instead of the local default placeholder.
+  settings = { ...settings, sessionId: connection.wsSessionId };
+  await chrome.storage.local.set({ hermesBrowserSettings: settings });
+  updateSessionLabel();
+  return connection.wsSessionId;
+}
+
+// Dashboard history content may be a string, an array of text parts, or a
+// single block object; flatten to plain text for the message pane.
+function coerceWsMessageContent(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content.map((part) => (typeof part === 'string' ? part : part?.text || '')).filter(Boolean).join('');
+  }
+  if (content && typeof content === 'object') return String(content.text || '');
+  return '';
+}
+
+async function streamRemoteWsChat(prompt, onDelta, onTool, { signal, onRun } = {}) {
+  const connection = await ensureRemoteWsClient();
+  const sessionId = await ensureRemoteWsSession(connection);
+  onRun?.(sessionId);
+  const { client } = connection;
+
+  return new Promise((resolve, reject) => {
+    let finalText = '';
+    let settled = false;
+    const offs = [];
+    const forThisSession = (event) => !event.sessionId || event.sessionId === sessionId;
+
+    const cleanup = () => {
+      for (const off of offs) off();
+      signal?.removeEventListener?.('abort', onAbort);
+    };
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      fn(value);
+    };
+    function onAbort() {
+      client.request(WS_METHODS.sessionInterrupt, { session_id: sessionId }).catch(() => {});
+      finish(reject, new DOMException('Hermes turn stopped by user', 'AbortError'));
+    }
+
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+
+    offs.push(client.on(WS_EVENTS.messageDelta, (event) => {
+      if (!forThisSession(event)) return;
+      finalText += event.payload?.text || '';
+      onDelta(finalText);
+    }));
+    offs.push(client.on(WS_EVENTS.messageComplete, (event) => {
+      if (!forThisSession(event)) return;
+      finalText = event.payload?.text || finalText;
+      onDelta(finalText);
+      finish(resolve, finalText);
+    }));
+    offs.push(client.on('tool.start', (event) => {
+      if (forThisSession(event) && onTool) onTool({ tool_name: event.payload?.name });
+    }));
+    offs.push(client.on(WS_EVENTS.error, (event) => {
+      finish(reject, new Error(event.payload?.message || 'Dashboard stream error'));
+    }));
+    offs.push(client.on('close', () => finish(reject, new Error('Dashboard connection closed mid-turn.'))));
+
+    client.request(WS_METHODS.promptSubmit, { session_id: sessionId, text: prompt }).catch((error) => finish(reject, error));
+  });
+}
+
 async function streamSessionChat(prompt, onDelta, onTool, { signal, attachments: turnAttachments = attachments, onRun } = {}) {
+  if (isRemoteWsMode()) return streamRemoteWsChat(prompt, onDelta, onTool, { signal, onRun });
   const hasSessionRoutes = await ensureHermesSession();
   if (!hasSessionRoutes) return streamChatCompletions(prompt, onDelta, onTool, { signal, attachments: turnAttachments, onRun });
 
@@ -1771,7 +4083,8 @@ async function streamSessionChat(prompt, onDelta, onTool, { signal, attachments:
     method: 'POST',
     signal,
     body: JSON.stringify({
-      model: settings.model,
+      model: currentModelRequestId(),
+      provider: currentModelProviderSlug() || undefined,
       model_options: currentModelOptionsPayload(),
       message: outboundContent(prompt, turnAttachments),
       system_message: HERMES_BROWSER_SYSTEM_PROMPT,
@@ -1794,7 +4107,8 @@ async function streamChatCompletions(prompt, onDelta, onTool, { signal, attachme
       'X-Hermes-Session-Key': settings.sessionId,
     },
     body: JSON.stringify({
-      model: settings.model,
+      model: currentModelRequestId(),
+      provider: currentModelProviderSlug() || undefined,
       model_options: currentModelOptionsPayload(),
       stream: true,
       messages: [
@@ -1859,12 +4173,24 @@ async function pollPairing(pairingId, { attempts = 90, delay = 1500 } = {}) {
 
 async function connectToHermes() {
   settings.gatewayUrl = normalizeGatewayUrl(settings.gatewayUrl || els.gatewayUrlInput.value || DEFAULT_SETTINGS.gatewayUrl);
+  settings.gatewayMode = normalizeGatewayMode(settings.gatewayMode || els.gatewayModeInput?.value || DEFAULT_SETTINGS.gatewayMode);
+  const summary = currentGatewaySummary();
+  markConnectionProbe('connecting', summary.normalizedUrl);
   els.connectButton.disabled = true;
   els.connectButton.textContent = 'Connecting...';
-  els.connectStatus.textContent = 'Looking for Hermes Desktop on localhost...';
+  els.connectStatus.textContent = `Looking for ${summary.title} at ${summary.normalizedUrl}...`;
   try {
     const health = await publicApiFetch('/health', { method: 'GET' });
-    if (!health.ok) throw new Error(`Hermes Desktop API is not reachable (${health.status}).`);
+    if (!health.ok) throw new Error(`Hermes API server is not reachable (${health.status}).`);
+
+    const capabilities = await loadGatewayCapabilities({ quiet: true, publicOnly: true, healthOk: true });
+    if (!capabilities.browserPairing) {
+      markConnectionProbe('unconfigured', 'Manual setup required; automatic browser pairing is not advertised by this Hermes runtime.');
+      els.connectStatus.textContent = 'Automatic pairing is not available on this Hermes runtime. Open Settings and use Manual setup with your Gateway URL and API token.';
+      setStatus('warn', 'Manual setup required', 'This Hermes runtime does not advertise browser pairing yet.');
+      openSettingsDialog();
+      return;
+    }
 
     const start = await publicApiFetch('/api/browser-extension/pair/start', {
       method: 'POST',
@@ -1874,7 +4200,7 @@ async function connectToHermes() {
       }),
     });
     const payload = await readJsonResponse(start);
-    if (!start.ok) throw new Error(payload?.error?.message || payload?.error || `Pairing failed (${start.status})`);
+    if (!start.ok) throw new Error(pairingFailureMessage(start.status, payload));
 
     if (payload.token) {
       settings.apiKey = payload.token;
@@ -1884,18 +4210,23 @@ async function connectToHermes() {
       settings.apiKey = await pollPairing(payload.pairing_id);
     }
 
+    settings.tokenSource = 'pairing';
+    settings.lastConnectionTestedAt = Date.now();
     await chrome.storage.local.set({ hermesBrowserSettings: settings });
     syncSettingsForm();
     updateConnectionPrompt();
+    await loadGatewayCapabilities({ quiet: true, healthOk: true });
     await loadModels({ quiet: true });
     await loadSkills({ quiet: true });
     await loadProfiles({ quiet: true });
     await loadSessions({ quiet: true });
     await ensureDefaultBrowserSession({ focus: false });
     els.connectStatus.textContent = 'Connected to Hermes. You can start chatting with page context.';
+    markGatewayReachable(normalizeGatewayUrl(settings.gatewayUrl));
     setStatus('ok', 'Hermes Browser Extension connected', normalizeGatewayUrl(settings.gatewayUrl));
   } catch (error) {
-    els.connectStatus.textContent = `${error?.message || String(error)} Manual setup is still available in settings.`;
+    markGatewayUnreachable(error);
+    els.connectStatus.textContent = `${currentConnectionTroubleshooting() || error?.message || String(error)} Manual setup is still available in settings.`;
     openSettingsDialog();
   } finally {
     els.connectButton.disabled = false;
@@ -1910,7 +4241,8 @@ async function fallbackSessionChat(prompt, turnAttachments = attachments) {
   const response = await apiFetch(`/api/sessions/${encodeSessionId(settings.sessionId)}/chat`, {
     method: 'POST',
     body: JSON.stringify({
-      model: settings.model,
+      model: currentModelRequestId(),
+      provider: currentModelProviderSlug() || undefined,
       model_options: currentModelOptionsPayload(),
       message: outboundContent(prompt, turnAttachments),
       system_message: HERMES_BROWSER_SYSTEM_PROMPT,
@@ -1929,7 +4261,8 @@ async function fallbackChatCompletions(prompt, turnAttachments = attachments) {
       'X-Hermes-Session-Key': settings.sessionId,
     },
     body: JSON.stringify({
-      model: settings.model,
+      model: currentModelRequestId(),
+      provider: currentModelProviderSlug() || undefined,
       model_options: currentModelOptionsPayload(),
       stream: false,
       messages: [
@@ -1944,14 +4277,21 @@ async function fallbackChatCompletions(prompt, turnAttachments = attachments) {
 }
 
 async function askHermes(userText, turnAttachments = [...attachments]) {
-  if (!settings.apiKey) {
+  if (!isConnected()) {
     updateConnectionPrompt();
-    addMessage('system', 'Connection setup needed: click Connect to Hermes, approve in the local Hermes approval page, then send again. Your draft is still in the composer.');
+    addMessage('system', isRemoteWsMode()
+      ? 'Remote setup needed: enter your dashboard https URL in Settings and sign in to that dashboard in a browser tab. Your draft is still in the composer.'
+      : 'Connection setup needed: click Connect to Hermes if your install supports pairing, or open Settings and use Manual setup with your Gateway URL and token. Your draft is still in the composer.');
     els.connectButton.focus();
     return false;
   }
 
+  const autoTitle = autoTitleForCurrentTurn(userText);
   sending = true;
+  const selectedModel = currentSelectedModel();
+  if (selectedModel && !isModelRuntimeSelectable(selectedModel)) {
+    setStatus('warn', 'Sending observed model request', `${modelDisplayName(selectedModel)} was discovered from session history. The extension will request it, but the connected Hermes gateway may use its configured model if it does not support per-request overrides.`);
+  }
   activeAbortController = new AbortController();
   activeRunId = '';
   updateComposerBusyState();
@@ -1966,20 +4306,42 @@ async function askHermes(userText, turnAttachments = [...attachments]) {
   try {
     const preparedAttachments = await saveImageAttachmentsForTurn(turnAttachments);
     const context = await refreshContext();
-    const promptUserText = userTextWithAttachments(userText, preparedAttachments);
+
+    // Detect /command at the start of userText and resolve to a command prompt.
+    // Attachments are appended after command expansion so /summarize + file/text
+    // carries the same attachment context as a normal chat turn.
+    const parsedCommand = parseCommandInput(userText);
+    let basePromptText = userText;
+    if (parsedCommand) {
+      const resolved = resolveCommandPrompt(parsedCommand.command.name, parsedCommand.userInput, {
+        activeTab: context.activeTab,
+        tabs: context.tabs,
+        pageContext: context.pageContext,
+        settings,
+      });
+      basePromptText = resolved?.prompt || userText;
+    }
+    const promptUserText = userTextWithAttachments(basePromptText, preparedAttachments);
     const displayUserText = preparedAttachments.length
       ? `${userText || 'Attachment-only turn.'}\n${preparedAttachments.map((attachment) => `${attachmentIcon(attachment.kind)} ${attachment.label}`).join('\n')}`
       : userText;
+    const promptTabs = filterPromptTabs(context.tabs, contextScope);
+    const selectedPromptTabs = Array.isArray(contextScope.selectedTabIds) ? promptTabs : undefined;
     const prompt = buildHermesPrompt({
       userText: promptUserText,
       activeTab: context.activeTab,
       tabs: context.tabs,
       pageContext: context.pageContext,
+      selectedTabs: selectedPromptTabs,
+      contextScope,
       settings,
     });
 
-    addMessage('user', displayUserText);
-    const { node } = addMessage('assistant', 'Thinking...', { persist: false });
+    const receipt = buildContextReceipt({ context, attachments: preparedAttachments, settings });
+    const { node: userNode } = addMessage('user', displayUserText);
+    appendContextReceipt(userNode, receipt);
+    const { node } = addMessage('assistant', THINKING_PLACEHOLDER, { persist: false });
+    const streamView = createStreamingMessageUpdater(node);
     let answer = '';
     let liveText = '';
     try {
@@ -1987,9 +4349,9 @@ async function askHermes(userText, turnAttachments = [...attachments]) {
         prompt,
         (partial) => {
           liveText = partial || '';
-          setMessageContent(node, liveText || 'Thinking...');
+          streamView.update(liveText || THINKING_PLACEHOLDER);
         },
-        (tool) => setMessageContent(node, `${liveText || 'Working...'}\n\n[tool] ${tool.tool_name || tool.tool || 'Hermes tool'} ${tool.preview || ''}`.trim()),
+        (tool) => streamView.update(`${liveText || 'Working...'}\n\n[tool] ${tool.tool_name || tool.tool || 'Hermes tool'} ${tool.preview || ''}`.trim()),
         {
           signal: activeAbortController.signal,
           attachments: preparedAttachments,
@@ -2001,18 +4363,25 @@ async function askHermes(userText, turnAttachments = [...attachments]) {
     } catch (streamError) {
       if (isAbortError(streamError)) {
         answer = liveText ? `${liveText}\n\n[stopped by user]` : '[stopped by user]';
+      } else if (isRemoteWsMode()) {
+        // No REST fallback in remote-dashboard mode — the api_server surface is
+        // not reachable cross-origin. Surface the WS/ticket error directly.
+        streamView.update(`Could not reach the Hermes dashboard.\n${streamError.message}`);
+        throw streamError;
       } else {
-        setMessageContent(node, `Streaming failed, retrying non-streaming...\n${streamError.message}`);
+        streamView.update(`Streaming failed, retrying non-streaming...\n${streamError.message}`);
         answer = await fallbackSessionChat(prompt, preparedAttachments);
       }
     }
     const finalAnswer = answer || liveText || '(empty response)';
-    setMessageContent(node, finalAnswer);
+    streamView.flush(finalAnswer);
     messages.push({ role: 'assistant', content: finalAnswer, ts: Date.now() });
     await trimAndSaveMessages();
+    if (autoTitle) await maybeAutoNameCurrentSession(autoTitle);
     await loadSessions({ quiet: true });
     didSend = true;
   } catch (error) {
+    if (!isAbortError(error)) markGatewayUnreachable(error);
     addMessage('system', `Hermes Browser Extension error: ${error?.message || String(error)}`);
   } finally {
     activeAbortController = null;
@@ -2032,19 +4401,62 @@ async function askHermes(userText, turnAttachments = [...attachments]) {
   return didSend;
 }
 
+let testConnectionFlashTimer = null;
+
+function flashTestConnectionResult(ok) {
+  const button = els.testConnectionButton;
+  if (!button) return;
+  clearTimeout(testConnectionFlashTimer);
+  button.classList.remove('success', 'error');
+  button.classList.add(ok ? 'success' : 'error');
+  button.textContent = ok ? 'Connected ✓' : 'Failed';
+  testConnectionFlashTimer = setTimeout(() => {
+    button.classList.remove('success', 'error');
+    button.textContent = 'Test connection';
+  }, 2600);
+}
+
 async function testConnection() {
   await saveSettingsFromForm();
+  markConnectionProbe('connecting', normalizeGatewayUrl(settings.gatewayUrl));
   els.testConnectionButton.disabled = true;
   els.testConnectionButton.textContent = 'Testing...';
+  els.testConnectionButton.classList.remove('success', 'error');
+  clearTimeout(testConnectionFlashTimer);
+  let ok = false;
   try {
+    if (isRemoteWsMode()) {
+      // The dashboard's REST surface (including /api/status) is CORS-blocked
+      // from the extension origin, so the WebSocket is the only thing we can
+      // exercise. Minting a ticket + opening the socket validates the whole
+      // path: a signed-in dashboard tab, the ticket flow, and the handshake.
+      const connection = await ensureRemoteWsClient();
+      let modelNote = '';
+      try {
+        const models = await connection.client.request(WS_METHODS.modelOptions);
+        await loadModels({ quiet: true, payload: models });
+        modelNote = availableModels.length ? ` · ${availableModels.length} models` : '';
+      } catch {
+        // model.options shape varies across gateways; the socket is already proven.
+      }
+      updateConnectionPrompt();
+      markGatewayReachable(`${normalizeGatewayUrl(settings.gatewayUrl)}${modelNote}`);
+      setStatus('ok', 'Remote Hermes dashboard connected', `${normalizeGatewayUrl(settings.gatewayUrl)}${modelNote}`);
+      settings = { ...settings, lastConnectionTestedAt: Date.now() };
+      await chrome.storage.local.set({ hermesBrowserSettings: settings });
+      renderConnectionSecurity();
+      ok = true;
+      return;
+    }
     const response = await apiFetch('/health', { method: 'GET' });
     const text = await response.text();
     if (!response.ok) throw new Error(`${response.status}: ${text}`);
+    await loadGatewayCapabilities({ quiet: true, healthOk: true });
 
     const modelsResponse = await apiFetch('/v1/models', { method: 'GET' });
     const modelsPayload = await readJsonResponse(modelsResponse);
     if (!modelsResponse.ok) throw new Error(`Health OK, auth/model probe failed (${modelsResponse.status}): ${JSON.stringify(modelsPayload).slice(0, 500)}`);
-    await loadModels({ quiet: true, payload: modelsPayload });
+    await loadModels({ quiet: true });
     await loadSkills({ quiet: true });
     await loadProfiles({ quiet: true });
 
@@ -2054,11 +4466,17 @@ async function testConnection() {
       hasSessionRoutes ? 'Hermes gateway + session API connected' : 'Hermes gateway connected',
       hasSessionRoutes ? normalizeGatewayUrl(settings.gatewayUrl) : `${normalizeGatewayUrl(settings.gatewayUrl)} - OpenAI-compatible fallback mode`,
     );
+    markGatewayReachable(normalizeGatewayUrl(settings.gatewayUrl));
+    settings = { ...settings, lastConnectionTestedAt: Date.now() };
+    await chrome.storage.local.set({ hermesBrowserSettings: settings });
+    renderConnectionSecurity();
+    ok = true;
   } catch (error) {
-    setStatus('error', 'Hermes gateway test failed', error?.message || String(error));
+    markGatewayUnreachable(error);
+    setStatus('error', 'Hermes gateway test failed', currentConnectionTroubleshooting() || error?.message || String(error));
   } finally {
     els.testConnectionButton.disabled = false;
-    els.testConnectionButton.textContent = 'Test connection';
+    flashTestConnectionResult(ok);
   }
 }
 
@@ -2100,7 +4518,7 @@ function bindEvents() {
     }
   });
   els.newSessionButton.addEventListener('click', async () => {
-    if (!settings.apiKey) {
+    if (!isConnected()) {
       updateConnectionPrompt();
       els.connectButton.focus();
       return;
@@ -2156,11 +4574,48 @@ function bindEvents() {
       els.contextBarButton.setAttribute('aria-expanded', 'false');
     }
   });
-  els.refreshButton.addEventListener('click', refreshContext);
+  els.refreshButton.addEventListener('click', () => {
+    refreshContextWithSpin().catch((error) => setStatus('warn', 'Context refresh unavailable', error?.message || String(error)));
+  });
   els.stopButton?.addEventListener('click', stopCurrentTurn);
-  els.refreshModelsButton.addEventListener('click', () => loadModels());
+  els.queueButton?.addEventListener('click', queueCurrentDraft);
+  els.steerButton?.addEventListener('click', () => { steerCurrentDraft(); });
+  els.queueNotice?.addEventListener('click', (event) => {
+    const action = event.target?.closest?.('[data-queued-action]')?.dataset?.queuedAction;
+    if (action === 'delete') deleteQueuedTurn();
+    if (action === 'steer') steerQueuedTurn();
+  });
+  els.voiceButton?.addEventListener('click', toggleVoiceDictation);
+  els.checkUpdatesButton?.addEventListener('click', checkForUpdates);
+  els.refreshModelsButton.addEventListener('click', refreshModelsFromMenu);
+  renderModelRefreshState();
   els.refreshProfilesButton?.addEventListener('click', () => loadProfiles());
   els.profileSelect?.addEventListener('change', () => applySelectedProfile(els.profileSelect.value));
+  els.refreshAgentsButton?.addEventListener('click', () => loadAgents());
+  els.addCustomAgentButton?.addEventListener('click', () => {
+    const ports = parseAgentPortsInput(els.agentPortsInput?.value || '');
+    if (!ports.length) {
+      setStatus('warn', 'No agent ports', 'Enter at least one port number, e.g. 8642,8643,8644,8645,8646');
+      return;
+    }
+    persistAgentDiscoverySettings({
+      ports,
+      host: els.agentHostInput?.value || settings.agentDiscoveryHost,
+      scheme: els.agentSchemeInput?.value || settings.agentDiscoveryScheme,
+    }).then(() => loadAgents()).catch((error) => setStatus('warn', 'Agent settings invalid', error?.message || String(error)));
+  });
+  els.agentPortsInput?.addEventListener('change', () => {
+    const ports = parseAgentPortsInput(els.agentPortsInput.value);
+    if (ports.length) {
+      persistAgentDiscoverySettings({ ports }).catch((error) => setStatus('warn', 'Agent ports invalid', error?.message || String(error)));
+    }
+  });
+  els.agentHostInput?.addEventListener('change', () => {
+    persistAgentDiscoverySettings({ host: els.agentHostInput.value }).catch((error) => setStatus('warn', 'Agent host invalid', error?.message || String(error)));
+  });
+  els.agentSchemeInput?.addEventListener('change', () => {
+    persistAgentDiscoverySettings({ scheme: els.agentSchemeInput.value }).catch((error) => setStatus('warn', 'Agent scheme invalid', error?.message || String(error)));
+  });
   els.editModelsButton.addEventListener('click', () => {
     closeFloatingPanels();
     openSettingsDialog();
@@ -2245,6 +4700,30 @@ function bindEvents() {
     els.contextBarButton.setAttribute('aria-expanded', String(!nextHidden));
   });
   els.testConnectionButton.addEventListener('click', testConnection);
+  els.clearTokenButton?.addEventListener('click', () => {
+    clearStoredToken().catch((error) => setStatus('warn', 'Could not clear token', error?.message || String(error)));
+  });
+  els.gatewayModeInput?.addEventListener('change', () => {
+    const summary = currentGatewaySummary({ gatewayMode: els.gatewayModeInput.value, gatewayUrl: els.gatewayUrlInput.value });
+    if (!els.gatewayUrlInput.value.trim() || els.gatewayUrlInput.value.trim() === DEFAULT_SETTINGS.gatewayUrl) {
+      els.gatewayUrlInput.value = summary.mode.defaultUrl || DEFAULT_SETTINGS.gatewayUrl;
+    }
+    renderGatewayHelp();
+  });
+  els.gatewayUrlInput?.addEventListener('input', renderGatewayHelp);
+  for (const card of document.querySelectorAll('[data-gateway-location]')) {
+    card.addEventListener('click', () => {
+      const local = card.dataset.gatewayLocation === 'local';
+      applyGatewayMode(local ? 'local-api' : remoteGatewayModeForKey(els.apiKeyInput?.value));
+    });
+  }
+  // In remote mode the key field decides the transport: a key means a remote
+  // API server, blank means the dashboard WebSocket. Re-derive as the user types.
+  els.apiKeyInput?.addEventListener('input', () => {
+    if (gatewayLocationOf(els.gatewayModeInput?.value) === 'remote') {
+      applyGatewayMode(remoteGatewayModeForKey(els.apiKeyInput.value));
+    }
+  });
   for (const button of els.colorModeButtons || []) {
     button.addEventListener('click', () => setAppearanceOption('colorMode', button.dataset.colorMode));
   }
@@ -2258,16 +4737,22 @@ function bindEvents() {
   });
   els.settingsForm.addEventListener('submit', async (event) => {
     event.preventDefault();
-    await saveSettingsFromForm();
-    if (settings.apiKey) {
-      await loadModels({ quiet: true });
-      await loadSkills({ quiet: true });
-      await loadProfiles({ quiet: true });
-      await loadSessions({ quiet: true });
-      await ensureDefaultBrowserSession({ focus: false });
+    try {
+      await saveSettingsFromForm();
+      await probeGatewayLiveness({ quiet: false });
+      if (settings.apiKey && isConnected()) {
+        await loadGatewayCapabilities({ quiet: true, healthOk: true });
+        await loadModels({ quiet: true });
+        await loadSkills({ quiet: true });
+        await loadProfiles({ quiet: true });
+        await loadSessions({ quiet: true });
+        await ensureDefaultBrowserSession({ focus: false });
+      }
+      closeSettingsDialog();
+      await refreshContext();
+    } catch (error) {
+      setStatus('warn', 'Settings not saved', error?.message || String(error));
     }
-    closeSettingsDialog();
-    await refreshContext();
   });
   els.composer.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -2322,6 +4807,7 @@ function bindEvents() {
   els.input.addEventListener('input', () => {
     renderContextWindow();
     renderSkillSuggestions();
+    updateComposerBusyState();
   });
   document.querySelectorAll('[data-prompt]').forEach((button) => {
     button.addEventListener('click', async () => {
@@ -2329,21 +4815,129 @@ function bindEvents() {
       els.composer.requestSubmit();
     });
   });
-  chrome.tabs?.onActivated?.addListener?.(() => refreshContext());
-  chrome.tabs?.onUpdated?.addListener?.((_tabId, changeInfo) => {
-    if (changeInfo.status === 'complete' || changeInfo.title || changeInfo.url) refreshContext();
+
+  els.contextScopeButton?.addEventListener('click', (event) => {
+    event.stopPropagation();
+    if (!els.contextScopeMenu) return;
+    if (!els.contextScopeMenu.hidden) {
+      els.contextScopeMenu.hidden = true;
+      renderContextScopeControls();
+      return;
+    }
+    renderContextScopeMenu();
+  });
+  els.contextScopeMenu?.addEventListener('input', (event) => {
+    if (!event.target?.matches?.('.context-scope-search')) return;
+    renderContextScopeTabList(event.target.value);
+  });
+  els.contextScopeMenu?.addEventListener('click', (event) => {
+    event.stopPropagation();
+    const promptToggle = event.target.closest('[data-prompt-tab-toggle]');
+    if (promptToggle) {
+      event.stopPropagation();
+      const tabId = Number(promptToggle.dataset.promptTabToggle);
+      const tab = (currentContext.tabs || []).find((item) => Number(item.id) === tabId);
+      togglePromptTabSelection(tab);
+      renderContextScopeMenu(currentContextScopeSearchQuery(), { focusSearch: true });
+      return;
+    }
+
+    const button = event.target.closest('[data-scope-action]');
+    if (!button) return;
+    const action = button.dataset.scopeAction || '';
+    if (action === 'prompt-tabs-all') {
+      setPromptTabsSelection(null);
+      renderContextScopeMenu(currentContextScopeSearchQuery(), { focusSearch: true });
+      return;
+    }
+    if (action === 'prompt-tabs-none') {
+      setPromptTabsSelection([]);
+      renderContextScopeMenu(currentContextScopeSearchQuery(), { focusSearch: true });
+      return;
+    }
+
+    els.contextScopeMenu.hidden = true;
+    if (action === 'chat-only') {
+      applyContextScope({ mode: CONTEXT_SCOPE_MODES.CHAT_ONLY }, { ensureSession: true })
+        .catch((error) => setStatus('warn', 'Could not switch to Chat only', error?.message || String(error)));
+      return;
+    }
+    if (action === 'follow-active' || action === 'unlock') {
+      unlockContextScope().catch((error) => setStatus('warn', 'Could not unlock tab scope', error?.message || String(error)));
+      return;
+    }
+    if (action === 'pin-active') {
+      activeTab().then(pinContextTab).catch((error) => setStatus('warn', 'Could not pin active tab', error?.message || String(error)));
+      return;
+    }
+    if (action.startsWith('pin-tab:')) {
+      const tabId = Number(action.slice('pin-tab:'.length));
+      pinContextTabById(tabId).catch((error) => setStatus('warn', 'Could not pin tab', error?.message || String(error)));
+    }
+  });
+
+  els.commandMenuButton?.addEventListener('click', (event) => {
+    event.stopPropagation();
+    if (!els.quickMoreMenu) return;
+    if (!els.quickMoreMenu.hidden) {
+      setQuickCommandMenuOpen(false);
+      return;
+    }
+    renderQuickMoreMenu('all');
+  });
+
+  // Close floating menus on outside click
+  document.addEventListener('click', (event) => {
+    if (els.quickMoreMenu && !els.quickMoreMenu.hidden && !event.target.closest('#quickMoreMenu, #commandMenuButton')) {
+      setQuickCommandMenuOpen(false);
+    }
+    if (els.contextScopeMenu && !els.contextScopeMenu.hidden && !event.target.closest('#contextScopeMenu, #contextScopeButton')) {
+      els.contextScopeMenu.hidden = true;
+      renderContextScopeControls();
+    }
+  });
+  chrome.tabs?.onActivated?.addListener?.((activeInfo) => {
+    if (shouldRefreshForTabEvent({ scope: contextScope, eventType: 'activated', eventTabId: activeInfo?.tabId })) refreshContext();
+  });
+  chrome.tabs?.onUpdated?.addListener?.((tabId, changeInfo) => {
+    if (!(changeInfo.status === 'complete' || changeInfo.title || changeInfo.url)) return;
+    if (shouldRefreshForTabEvent({ scope: contextScope, eventType: 'updated', eventTabId: tabId })) refreshContext();
+  });
+  chrome.tabs?.onRemoved?.addListener?.((tabId) => {
+    if (shouldRefreshForTabEvent({ scope: contextScope, eventType: 'removed', eventTabId: tabId })) refreshContext();
+  });
+  chrome.runtime?.onMessage?.addListener?.((message, _sender, sendResponse) => {
+    if (message?.type === 'HERMES_VOICE_TRANSCRIPT') {
+      consumeVoiceDraft(message).then((ok) => sendResponse?.({ ok })).catch((error) => sendResponse?.({ ok: false, error: error?.message || String(error) }));
+      return true;
+    }
+    if (message?.type === 'HERMES_VOICE_STATUS') {
+      setStatus(message.kind || 'ok', message.title || 'Voice dictation', message.detail || '');
+      sendResponse?.({ ok: true });
+      return false;
+    }
+    return false;
+  });
+  chrome.storage?.onChanged?.addListener?.((changes, areaName) => {
+    if (areaName !== 'local' || !changes?.[VOICE_DRAFT_STORAGE_KEY]?.newValue) return;
+    consumeVoiceDraft(changes[VOICE_DRAFT_STORAGE_KEY].newValue).catch((error) => {
+      setStatus('warn', 'Voice transcript handoff failed', error?.message || String(error));
+    });
   });
 }
 
 bindEvents();
 try {
   await loadSettings();
-  if (settings.apiKey) {
+  const state = await probeGatewayLiveness({ quiet: true });
+  if (settings.apiKey && state.connected) {
+    await loadGatewayCapabilities({ quiet: true, healthOk: true });
     await loadModels({ quiet: true });
     await loadSkills({ quiet: true });
     await loadProfiles({ quiet: true });
     await loadSessions({ quiet: true });
-    await ensureDefaultBrowserSession({ focus: false });
+    await ensureSessionForActiveScope({ focus: false });
+    await consumePendingVoiceDraft();
   } else {
     renderModelOptions();
     renderSessionMenu();
@@ -2361,4 +4955,7 @@ try {
   setStatus('warn', 'Context refresh unavailable', error?.message || String(error));
 }
 updateConnectionPrompt();
+renderVersionInfo();
+renderContextScopeControls();
+updateVoiceButtonState();
 renderEmptyState();
